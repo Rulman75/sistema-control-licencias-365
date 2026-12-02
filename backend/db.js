@@ -711,6 +711,39 @@ async function initDatabase() {
         await client.query(`SELECT setval('auditoria_accesos_id_seq', (SELECT COALESCE(MAX(id), 1) FROM auditoria_accesos))`);
       }
 
+      // Resguardar usuarios del sistema creados en modo local (store.json) antes de sincronizar desde PG
+      if (fs.existsSync(STORE_PATH)) {
+        try {
+          const localParsed = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
+          if (Array.isArray(localParsed.usuarios_sistema)) {
+            for (const lu of localParsed.usuarios_sistema) {
+              const uname = String(lu.username || '').trim().toLowerCase();
+              if (!uname || REMOVED_DEMO_SYSTEM_USERS.has(uname) || !lu.password_hash) continue;
+              await client.query(
+                `INSERT INTO usuarios_sistema
+                 (username, nombre_completo, email, cargo, password_hash, rol_acceso, ambito, debe_cambiar_clave, activo, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (username) DO NOTHING`,
+                [
+                  uname,
+                  lu.nombre_completo || uname,
+                  lu.email || uname,
+                  lu.cargo || '',
+                  lu.password_hash,
+                  lu.rol_acceso || 'VISUALIZADOR',
+                  lu.ambito || 'GLOBAL',
+                  Boolean(lu.debe_cambiar_clave),
+                  lu.activo !== false,
+                  lu.created_at || new Date().toISOString()
+                ]
+              );
+            }
+          }
+        } catch (mergeErr) {
+          console.warn('[DB] Advertencia fusionando usuarios_sistema locales:', mergeErr.message);
+        }
+      }
+
       // Eliminar cuentas demostrativas iniciales solicitadas por el administrador
       await client.query(
         `DELETE FROM usuarios_sistema WHERE LOWER(username) = ANY($1)`,
