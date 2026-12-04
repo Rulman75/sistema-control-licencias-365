@@ -15,7 +15,8 @@ import {
   Lock,
   CheckCircle2,
   AlertTriangle,
-  Database
+  Database,
+  UserPlus
 } from 'lucide-react';
 import { api, getStoredUser, UserSession, checkPasswordStrength } from '../api';
 import { VERSION_DISPLAY, VERSION_TOOLTIP } from '../version';
@@ -50,6 +51,9 @@ export default function Layout() {
         localStorage.setItem('cmds_m365_user', JSON.stringify(res.data.user));
         if (res.data.user?.debe_cambiar_clave) {
           setShowPassModal(true);
+        }
+        if (res.data.user?.rol_acceso === 'SOLICITANTE_SALUD' && location.pathname !== '/solicitudes-salud') {
+          navigate('/solicitudes-salud', { replace: true });
         }
       })
       .catch(() => {
@@ -119,6 +123,13 @@ export default function Layout() {
   const isActive = (path: string) => location.pathname === path;
   const isReadOnly = user.rol_acceso === 'VISUALIZADOR';
   const isSystemAdmin = user.rol_acceso === 'ADMIN_SISTEMA';
+  const isSolicitanteSalud = user.rol_acceso === 'SOLICITANTE_SALUD';
+  const canSeeSolicitudesSalud =
+    isSystemAdmin ||
+    isSolicitanteSalud ||
+    user.rol_acceso === 'APROBADOR_SALUD' ||
+    user.ambito === 'SALUD' ||
+    user.ambito === 'GLOBAL';
 
   const getRolLabel = (rol: string) => {
     switch (rol) {
@@ -128,6 +139,10 @@ export default function Layout() {
         return 'Gestor Operativo';
       case 'VISUALIZADOR':
         return 'Solo Visualización';
+      case 'SOLICITANTE_SALUD':
+        return 'Director / Salud';
+      case 'APROBADOR_SALUD':
+        return 'Aprobador Salud';
       default:
         return rol;
     }
@@ -251,87 +266,106 @@ export default function Layout() {
           </div>
 
           <nav className="space-y-1 text-sm">
-            <Link
-              to="/dashboard"
-              onClick={() => setMobileOpen(false)}
-              className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
-                isActive('/dashboard')
-                  ? 'bg-[#39BABD] text-white shadow-md'
-                  : 'text-blue-50/90 hover:bg-white/10'
-              }`}
-            >
-              <LayoutDashboard className="w-4 h-4 shrink-0" />
-              <span>Dashboard Global y Dominios</span>
-            </Link>
+            {canSeeSolicitudesSalud && (
+              <Link
+                to="/solicitudes-salud"
+                onClick={() => setMobileOpen(false)}
+                className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
+                  isActive('/solicitudes-salud')
+                    ? 'bg-[#39BABD] text-white shadow-md'
+                    : 'text-blue-50/90 hover:bg-white/10'
+                }`}
+              >
+                <UserPlus className="w-4 h-4 shrink-0" />
+                <span>Solicitudes Cuentas Salud</span>
+              </Link>
+            )}
 
-            <Link
-              to="/licencias"
-              onClick={() => setMobileOpen(false)}
-              className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
-                isActive('/licencias')
-                  ? 'bg-[#39BABD] text-white shadow-md'
-                  : 'text-blue-50/90 hover:bg-white/10'
-              }`}
-            >
-              <KeyRound className="w-4 h-4 shrink-0" />
-              <span>Control de Cupos por Licencia</span>
-            </Link>
+            {!isSolicitanteSalud && (
+              <>
+                <Link
+                  to="/dashboard"
+                  onClick={() => setMobileOpen(false)}
+                  className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
+                    isActive('/dashboard')
+                      ? 'bg-[#39BABD] text-white shadow-md'
+                      : 'text-blue-50/90 hover:bg-white/10'
+                  }`}
+                >
+                  <LayoutDashboard className="w-4 h-4 shrink-0" />
+                  <span>Dashboard Global y Dominios</span>
+                </Link>
 
-            <Link
-              to="/usuarios"
-              onClick={() => setMobileOpen(false)}
-              className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
-                isActive('/usuarios')
-                  ? 'bg-[#39BABD] text-white shadow-md'
-                  : 'text-blue-50/90 hover:bg-white/10'
-              }`}
-            >
-              <Users className="w-4 h-4 shrink-0" />
-              <span>Usuarios y Asignación M365</span>
-            </Link>
+                <Link
+                  to="/licencias"
+                  onClick={() => setMobileOpen(false)}
+                  className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
+                    isActive('/licencias')
+                      ? 'bg-[#39BABD] text-white shadow-md'
+                      : 'text-blue-50/90 hover:bg-white/10'
+                  }`}
+                >
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>Control de Cupos por Licencia</span>
+                </Link>
 
-            <Link
-              to="/movimientos"
-              onClick={() => setMobileOpen(false)}
-              className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
-                isActive('/movimientos')
-                  ? 'bg-[#39BABD] text-white shadow-md'
-                  : 'text-blue-50/90 hover:bg-white/10'
-              }`}
-            >
-              <ArrowLeftRight className="w-4 h-4 shrink-0" />
-              <span>Reportes de Altas y Bajas</span>
-            </Link>
+                <Link
+                  to="/usuarios"
+                  onClick={() => setMobileOpen(false)}
+                  className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
+                    isActive('/usuarios')
+                      ? 'bg-[#39BABD] text-white shadow-md'
+                      : 'text-blue-50/90 hover:bg-white/10'
+                  }`}
+                >
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>Usuarios y Asignación M365</span>
+                </Link>
 
-            <Link
-              to="/importar"
-              onClick={() => setMobileOpen(false)}
-              className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
-                isActive('/importar')
-                  ? 'bg-[#39BABD] text-white shadow-md'
-                  : 'text-blue-50/90 hover:bg-white/10'
-              }`}
-            >
-              <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span>Carga Masiva y Exportación</span>
-            </Link>
+                <Link
+                  to="/movimientos"
+                  onClick={() => setMobileOpen(false)}
+                  className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
+                    isActive('/movimientos')
+                      ? 'bg-[#39BABD] text-white shadow-md'
+                      : 'text-blue-50/90 hover:bg-white/10'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                  <span>Reportes de Altas y Bajas</span>
+                </Link>
 
-            <div className="pt-3 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-blue-200/80">
-              Configuración y Seguridad
-            </div>
+                <Link
+                  to="/importar"
+                  onClick={() => setMobileOpen(false)}
+                  className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
+                    isActive('/importar')
+                      ? 'bg-[#39BABD] text-white shadow-md'
+                      : 'text-blue-50/90 hover:bg-white/10'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                  <span>Carga Masiva y Exportación</span>
+                </Link>
 
-            <Link
-              to="/mantenedores"
-              onClick={() => setMobileOpen(false)}
-              className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
-                isActive('/mantenedores')
-                  ? 'bg-[#39BABD] text-white shadow-md'
-                  : 'text-blue-50/90 hover:bg-white/10'
-              }`}
-            >
-              <Building2 className="w-4 h-4 shrink-0" />
-              <span>Establecimientos y Dominios</span>
-            </Link>
+                <div className="pt-3 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-blue-200/80">
+                  Configuración y Seguridad
+                </div>
+
+                <Link
+                  to="/mantenedores"
+                  onClick={() => setMobileOpen(false)}
+                  className={`flex items-center gap-3 py-2.5 px-3.5 rounded-xl font-semibold transition-all text-xs ${
+                    isActive('/mantenedores')
+                      ? 'bg-[#39BABD] text-white shadow-md'
+                      : 'text-blue-50/90 hover:bg-white/10'
+                  }`}
+                >
+                  <Building2 className="w-4 h-4 shrink-0" />
+                  <span>Establecimientos y Dominios</span>
+                </Link>
+              </>
+            )}
 
             {isSystemAdmin && (
               <Link

@@ -22,6 +22,7 @@ export default function UsuariosSistema() {
   const currentUser = getStoredUser();
   const [usuarios, setUsuarios] = useState<any[]>([]);
   const [auditoria, setAuditoria] = useState<any[]>([]);
+  const [establecimientosSalud, setEstablecimientosSalud] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'USUARIOS' | 'AUDITORIA'>('USUARIOS');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -37,6 +38,7 @@ export default function UsuariosSistema() {
     password: '',
     rol_acceso: 'GESTOR',
     ambito: 'ADMINISTRACION',
+    establecimiento_id: '',
     debe_cambiar_clave: true,
     activo: true
   });
@@ -51,9 +53,14 @@ export default function UsuariosSistema() {
   const cargarDatos = async () => {
     setLoading(true);
     try {
-      const res = await api.get('/sistema-usuarios');
+      const [res, estRes] = await Promise.all([
+        api.get('/sistema-usuarios'),
+        api.get('/establecimientos').catch(() => ({ data: { establecimientos: [] } }))
+      ]);
       setUsuarios(res.data.usuarios_sistema || []);
       setAuditoria(res.data.auditoria || []);
+      const allEst = estRes.data?.establecimientos || estRes.data || [];
+      setEstablecimientosSalud(Array.isArray(allEst) ? allEst.filter((e: any) => e.sector === 'SALUD') : []);
     } catch (e) {
       console.error('Error cargando usuarios del sistema:', e);
     } finally {
@@ -97,6 +104,7 @@ export default function UsuariosSistema() {
       password: '',
       rol_acceso: 'GESTOR',
       ambito: 'ADMINISTRACION',
+      establecimiento_id: '',
       debe_cambiar_clave: true,
       activo: true
     });
@@ -114,6 +122,7 @@ export default function UsuariosSistema() {
       password: '',
       rol_acceso: u.rol_acceso,
       ambito: u.ambito,
+      establecimiento_id: u.establecimiento_id ? String(u.establecimiento_id) : '',
       debe_cambiar_clave: Boolean(u.debe_cambiar_clave),
       activo: Boolean(u.activo)
     });
@@ -131,11 +140,15 @@ export default function UsuariosSistema() {
           cargo: formUser.cargo,
           rol_acceso: formUser.rol_acceso,
           ambito: formUser.ambito,
+          establecimiento_id: formUser.establecimiento_id ? Number(formUser.establecimiento_id) : null,
           activo: formUser.activo
         });
         showToast('ok', res.data.message);
       } else {
-        const res = await api.post('/sistema-usuarios', formUser);
+        const res = await api.post('/sistema-usuarios', {
+          ...formUser,
+          establecimiento_id: formUser.establecimiento_id ? Number(formUser.establecimiento_id) : null
+        });
         showToast('ok', res.data.message);
       }
       setShowUserModal(false);
@@ -603,14 +616,50 @@ export default function UsuariosSistema() {
                   </label>
                   <select
                     value={formUser.rol_acceso}
-                    onChange={(e) => setFormUser({ ...formUser, rol_acceso: e.target.value })}
+                    onChange={(e) => {
+                      const newRol = e.target.value;
+                      setFormUser({
+                        ...formUser,
+                        rol_acceso: newRol,
+                        ambito:
+                          newRol === 'SOLICITANTE_SALUD' || newRol === 'APROBADOR_SALUD'
+                            ? 'SALUD'
+                            : formUser.ambito
+                      });
+                    }}
                     className="w-full rounded-lg border border-blue-300 bg-blue-50/40 px-3 py-2 text-xs font-bold text-slate-800"
                   >
                     <option value="VISUALIZADOR">SOLO VISUALIZACIÓN (Sin asignar)</option>
                     <option value="GESTOR">GESTOR OPERATIVO (Asignar y Bajas)</option>
+                    <option value="SOLICITANTE_SALUD">DIRECTOR / SOLICITANTE SALUD (Solicita cuentas)</option>
+                    <option value="APROBADOR_SALUD">APROBADOR DIRECCIÓN SALUD (Aprueba solicitudes)</option>
                     <option value="ADMIN_SISTEMA">SUPERADMINISTRADOR</option>
                   </select>
                 </div>
+
+                {formUser.rol_acceso === 'SOLICITANTE_SALUD' && (
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-bold uppercase text-teal-800 mb-1">
+                      Establecimiento de Salud Asignado *
+                    </label>
+                    <select
+                      required
+                      value={formUser.establecimiento_id}
+                      onChange={(e) => setFormUser({ ...formUser, establecimiento_id: e.target.value })}
+                      className="w-full rounded-lg border border-teal-300 bg-teal-50/50 px-3 py-2 text-xs font-bold text-slate-800"
+                    >
+                      <option value="">-- Seleccione CESFAM / Establecimiento de Salud --</option>
+                      {establecimientosSalud.map((est: any) => (
+                        <option key={est.id} value={est.id}>
+                          [{est.codigo_unidad}] {est.nombre}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-teal-700 mt-1">
+                      El Director verá y enviará solicitudes únicamente para este establecimiento.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {!editingUser && (

@@ -9,6 +9,7 @@ import ReportesMovimientos from './pages/ReportesMovimientos';
 import ImportarExportar from './pages/ImportarExportar';
 import UsuariosSistema from './pages/UsuariosSistema';
 import Mantenedores from './pages/Mantenedores';
+import SolicitudesSalud from './pages/SolicitudesSalud';
 
 export default function App() {
   return (
@@ -20,6 +21,7 @@ export default function App() {
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="licencias" element={<ControlLicencias />} />
           <Route path="usuarios" element={<GestionUsuarios />} />
+          <Route path="solicitudes-salud" element={<SolicitudesSalud />} />
           <Route path="movimientos" element={<ReportesMovimientos />} />
           <Route path="importar" element={<ImportarExportar />} />
           <Route path="usuarios-sistema" element={<UsuariosSistema />} />

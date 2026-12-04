@@ -606,6 +606,7 @@ async function initDatabase() {
           password_hash TEXT NOT NULL,
           rol_acceso VARCHAR(40) NOT NULL DEFAULT 'VISUALIZADOR',
           ambito VARCHAR(40) NOT NULL DEFAULT 'GLOBAL',
+          establecimiento_id INTEGER REFERENCES establecimientos(id),
           debe_cambiar_clave BOOLEAN DEFAULT FALSE,
           activo BOOLEAN DEFAULT TRUE,
           intentos_fallidos INTEGER DEFAULT 0,
@@ -613,6 +614,7 @@ async function initDatabase() {
           ultimo_acceso TIMESTAMP,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        ALTER TABLE usuarios_sistema ADD COLUMN IF NOT EXISTS establecimiento_id INTEGER REFERENCES establecimientos(id);
 
         CREATE TABLE IF NOT EXISTS auditoria_accesos (
           id SERIAL PRIMARY KEY,
@@ -622,6 +624,50 @@ async function initDatabase() {
           exito BOOLEAN DEFAULT TRUE,
           detalle TEXT,
           fecha TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS solicitudes_cuentas_salud (
+          id SERIAL PRIMARY KEY,
+          codigo_solicitud VARCHAR(50) UNIQUE NOT NULL,
+          establecimiento_id INTEGER REFERENCES establecimientos(id),
+          establecimiento_nombre VARCHAR(250) NOT NULL DEFAULT '',
+          solicitante_id INTEGER REFERENCES usuarios_sistema(id),
+          solicitante_username VARCHAR(150) NOT NULL,
+          solicitante_nombre VARCHAR(250) NOT NULL,
+          solicitante_email VARCHAR(200) DEFAULT '',
+          estado VARCHAR(40) NOT NULL DEFAULT 'PENDIENTE_APROBACION',
+          observacion_solicitante TEXT DEFAULT '',
+          aprobador_id INTEGER REFERENCES usuarios_sistema(id),
+          aprobador_nombre VARCHAR(250) DEFAULT '',
+          fecha_aprobacion TIMESTAMP,
+          observacion_aprobacion TEXT DEFAULT '',
+          ejecutor_ti_id INTEGER REFERENCES usuarios_sistema(id),
+          ejecutor_ti_nombre VARCHAR(250) DEFAULT '',
+          fecha_ejecucion_ti TIMESTAMP,
+          observacion_ti TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS solicitudes_cuentas_items (
+          id SERIAL PRIMARY KEY,
+          solicitud_id INTEGER NOT NULL REFERENCES solicitudes_cuentas_salud(id) ON DELETE CASCADE,
+          rut VARCHAR(30) DEFAULT '',
+          nombres VARCHAR(150) NOT NULL,
+          apellidos VARCHAR(150) NOT NULL,
+          nombre_completo VARCHAR(300) NOT NULL,
+          cargo VARCHAR(180) DEFAULT '',
+          departamento VARCHAR(180) DEFAULT '',
+          telefono_oficina VARCHAR(60) DEFAULT '',
+          telefono_movil VARCHAR(60) DEFAULT '',
+          correo_alternativo VARCHAR(200) DEFAULT '',
+          correo_sugerido VARCHAR(220) NOT NULL,
+          licencia_solicitada VARCHAR(40) NOT NULL DEFAULT 'O365_E3',
+          licencia_aprobada VARCHAR(40) DEFAULT '',
+          estado_item VARCHAR(40) NOT NULL DEFAULT 'PENDIENTE',
+          observacion TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
       `);
 

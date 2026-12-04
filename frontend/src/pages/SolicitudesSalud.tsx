@@ -1,0 +1,1067 @@
+import React, { useEffect, useState } from 'react';
+import { useOutletContext } from 'react-router-dom';
+import {
+  UserPlus,
+  FileSpreadsheet,
+  Upload,
+  Download,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Plus,
+  Trash2,
+  Eye,
+  X,
+  RefreshCw,
+  AlertTriangle,
+  Building2,
+  Send,
+  ShieldCheck
+} from 'lucide-react';
+import { api, UserSession } from '../api';
+
+interface ItemDraft {
+  rut: string;
+  nombres: string;
+  apellidos: string;
+  cargo: string;
+  licencia_solicitada: string;
+  correo_sugerido: string;
+  telefono_oficina: string;
+  telefono_movil: string;
+  correo_alternativo: string;
+  observacion: string;
+}
+
+const EMPTY_ITEM: ItemDraft = {
+  rut: '',
+  nombres: '',
+  apellidos: '',
+  cargo: '',
+  licencia_solicitada: 'O365_E3',
+  correo_sugerido: '',
+  telefono_oficina: '',
+  telefono_movil: '',
+  correo_alternativo: '',
+  observacion: ''
+};
+
+const LIC_LABELS: Record<string, string> = {
+  O365_E3: 'Office 365 E3',
+  O365_E1: 'Office 365 E1',
+  M365_BUSINESS_BASIC: 'M365 Business Basic'
+};
+
+export default function SolicitudesSalud() {
+  const { user } = useOutletContext<{ user: UserSession }>();
+  const [activeTab, setActiveTab] = useState<'BANDEJA' | 'NUEVA'>(
+    user?.rol_acceso === 'SOLICITANTE_SALUD' ? 'NUEVA' : 'BANDEJA'
+  );
+
+  const [solicitudes, setSolicitudes] = useState<any[]>([]);
+  const [establecimientosSalud, setEstablecimientosSalud] = useState<any[]>([]);
+  const [permisos, setPermisos] = useState({
+    puede_crear: false,
+    puede_aprobar: false,
+    puede_exportar_ti: false
+  });
+  const [loading, setLoading] = useState(true);
+  const [filtroEstado, setFiltroEstado] = useState<string>('');
+  const [busqueda, setBusqueda] = useState<string>('');
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Estado formulario Nueva Solicitud
+  const [estSeleccionado, setEstSeleccionado] = useState<string>(
+    user?.establecimiento_id ? String(user.establecimiento_id) : ''
+  );
+  const [obsSolicitante, setObsSolicitante] = useState('');
+  const [itemsDraft, setItemsDraft] = useState<ItemDraft[]>([{ ...EMPTY_ITEM }]);
+  const [parsingExcel, setParsingExcel] = useState(false);
+  const [parseWarnings, setParseWarnings] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Modal Detalle / Revisión / Exportación TI
+  const [selectedSol, setSelectedSol] = useState<any | null>(null);
+  const [revItems, setRevItems] = useState<Record<number, { estado_item: string; licencia_aprobada: string; correo_sugerido: string }>>({});
+  const [obsAprobacion, setObsAprobacion] = useState('');
+  const [obsTi, setObsTi] = useState('');
+  const [processingAction, setProcessingAction] = useState(false);
+
+  const showToast = (type: 'ok' | 'err', text: string) => {
+    setFeedback({ type, text });
+    setTimeout(() => setFeedback(null), 7000);
+  };
+
+  const cargarSolicitudes = async () => {
+    setLoading(true);
+    try {
+      const res = await api.get('/solicitudes-salud');
+      setSolicitudes(res.data.solicitudes || []);
+      setEstablecimientosSalud(res.data.establecimientos_salud || []);
+      if (res.data.permisos) setPermisos(res.data.permisos);
+      if (user?.establecimiento_id && !estSeleccionado) {
+        setEstSeleccionado(String(user.establecimiento_id));
+      }
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error cargando solicitudes de Salud.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    cargarSolicitudes();
+  }, []);
+
+  const descargarPlantilla = async () => {
+    try {
+      const res = await api.get('/solicitudes-salud/plantilla-excel', { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.setAttribute('download', 'Plantilla_Solicitud_Cuentas_Salud_CMDS.xlsx');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      showToast('err', 'Error descargando la plantilla Excel.');
+    }
+  };
+
+  const handleSubirExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParsingExcel(true);
+    setParseWarnings([]);
+    try {
+      const fd = new FormData();
+      fd.append('archivo', file);
+      const res = await api.post('/solicitudes-salud/parse-excel', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+      setItemsDraft(res.data.items || []);
+      setParseWarnings(res.data.warnings || []);
+      showToast('ok', `Se cargaron ${res.data.total} funcionario(s) desde Excel listos para revisar y enviar.`);
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'No se pudo procesar el archivo Excel.');
+    } finally {
+      setParsingExcel(false);
+      e.target.value = '';
+    }
+  };
+
+  const updateDraftRow = (idx: number, field: keyof ItemDraft, value: string) => {
+    setItemsDraft((prev) => prev.map((row, i) => (i === idx ? { ...row, [field]: value } : row)));
+  };
+
+  const addDraftRow = () => {
+    setItemsDraft((prev) => [...prev, { ...EMPTY_ITEM }]);
+  };
+
+  const removeDraftRow = (idx: number) => {
+    setItemsDraft((prev) => (prev.length <= 1 ? [{ ...EMPTY_ITEM }] : prev.filter((_, i) => i !== idx)));
+  };
+
+  const handleEnviarSolicitud = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!estSeleccionado) {
+      showToast('err', 'Debe seleccionar el establecimiento de Salud.');
+      return;
+    }
+    const validItems = itemsDraft.filter((i) => i.nombres.trim() && i.apellidos.trim());
+    if (validItems.length === 0) {
+      showToast('err', 'Debe ingresar al menos un funcionario con Nombres y Apellidos.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await api.post('/solicitudes-salud', {
+        establecimiento_id: Number(estSeleccionado),
+        observacion_solicitante: obsSolicitante,
+        items: validItems
+      });
+      showToast('ok', res.data.message);
+      setItemsDraft([{ ...EMPTY_ITEM }]);
+      setObsSolicitante('');
+      setParseWarnings([]);
+      setActiveTab('BANDEJA');
+      await cargarSolicitudes();
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error al enviar la solicitud.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const abrirDetalle = (sol: any) => {
+    setSelectedSol(sol);
+    setObsAprobacion(sol.observacion_aprobacion || '');
+    setObsTi(sol.observacion_ti || '');
+    const map: Record<number, { estado_item: string; licencia_aprobada: string; correo_sugerido: string }> = {};
+    for (const it of sol.items || []) {
+      map[it.id] = {
+        estado_item: it.estado_item === 'RECHAZADO' ? 'RECHAZADO' : 'APROBADO',
+        licencia_aprobada: it.licencia_aprobada || it.licencia_solicitada || 'O365_E3',
+        correo_sugerido: it.correo_sugerido || ''
+      };
+    }
+    setRevItems(map);
+  };
+
+  const handleRevisar = async (accion: 'APROBAR' | 'RECHAZAR') => {
+    if (!selectedSol) return;
+    setProcessingAction(true);
+    try {
+      const items_revision = (selectedSol.items || []).map((it: any) => ({
+        id: it.id,
+        estado_item: revItems[it.id]?.estado_item || 'APROBADO',
+        licencia_aprobada: revItems[it.id]?.licencia_aprobada || it.licencia_solicitada,
+        correo_sugerido: revItems[it.id]?.correo_sugerido || it.correo_sugerido
+      }));
+      const res = await api.post(`/solicitudes-salud/${selectedSol.id}/revisar`, {
+        accion,
+        observacion_aprobacion: obsAprobacion,
+        items_revision
+      });
+      showToast('ok', res.data.message);
+      setSelectedSol(null);
+      await cargarSolicitudes();
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error al revisar la solicitud.');
+    } finally {
+      setProcessingAction(false);
+    }
+  };
+
+  const descargarCsvM365 = async (sol: any, licencia: string) => {
+    try {
+      const res = await api.get(`/solicitudes-salud/${sol.id}/export-m365-csv?licencia=${licencia}`, {
+        responseType: 'blob'
+      });
+      const suffix = licencia === 'TODAS' ? 'TODAS' : licencia.replace('O365_', '').replace('M365_', '');
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'text/csv;charset=utf-8;' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.setAttribute('download', `Import_M365_${sol.codigo_solicitud}_${suffix}.csv`);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('ok', `CSV oficial de Microsoft 365 (${suffix}) descargado.`);
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error descargando CSV oficial M365.');
+    }
+  };
+
+  const handleCompletarTi = async () => {
+    if (!selectedSol) return;
+    setProcessingAction(true);
+    try {
+      const res = await api.post(`/solicitudes-salud/${selectedSol.id}/completar-ti`, {
+        observacion_ti: obsTi
+      });
+      showToast('ok', res.data.message);
+      setSelectedSol(null);
+      await cargarSolicitudes();
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error marcando la solicitud como completada.');
+    } finally {
+      setProcessingAction(false);
+    }
+  };
+
+  const getEstadoBadge = (estado: string) => {
+    switch (estado) {
+      case 'PENDIENTE_APROBACION':
+        return { label: 'Pendiente Dirección Salud', cls: 'bg-amber-100 text-amber-900 border-amber-200', icon: Clock };
+      case 'APROBADA_SALUD':
+        return { label: 'Aprobada — Lista para TI', cls: 'bg-blue-100 text-[#016098] border-blue-200', icon: ShieldCheck };
+      case 'COMPLETADA':
+        return { label: 'Completada por TI', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200', icon: CheckCircle2 };
+      case 'RECHAZADA':
+        return { label: 'Rechazada', cls: 'bg-rose-100 text-rose-800 border-rose-200', icon: XCircle };
+      default:
+        return { label: estado, cls: 'bg-slate-100 text-slate-700 border-slate-200', icon: Clock };
+    }
+  };
+
+  const solicitudesFiltradas = solicitudes.filter((s) => {
+    if (filtroEstado && s.estado !== filtroEstado) return false;
+    if (busqueda.trim()) {
+      const q = busqueda.trim().toLowerCase();
+      const matchHead =
+        String(s.codigo_solicitud || '').toLowerCase().includes(q) ||
+        String(s.establecimiento_nombre || '').toLowerCase().includes(q) ||
+        String(s.solicitante_nombre || '').toLowerCase().includes(q);
+      const matchItem = (s.items || []).some(
+        (it: any) =>
+          String(it.nombre_completo || '').toLowerCase().includes(q) ||
+          String(it.correo_sugerido || '').toLowerCase().includes(q) ||
+          String(it.rut || '').toLowerCase().includes(q)
+      );
+      if (!matchHead && !matchItem) return false;
+    }
+    return true;
+  });
+
+  const countPend = solicitudes.filter((s) => s.estado === 'PENDIENTE_APROBACION').length;
+  const countAprob = solicitudes.filter((s) => s.estado === 'APROBADA_SALUD').length;
+  const countComp = solicitudes.filter((s) => s.estado === 'COMPLETADA').length;
+  const countRech = solicitudes.filter((s) => s.estado === 'RECHAZADA').length;
+
+  return (
+    <div className="space-y-6">
+      {/* Cabecera */}
+      <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-teal-50 text-teal-800 border border-teal-200 mb-1">
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Flujo Oficial Área de Salud (@cmds-salud.cl)</span>
+          </div>
+          <h1 className="text-2xl font-extrabold text-[#016098]">
+            Solicitudes de Creación de Cuentas Salud
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            1. Establecimiento solicita (manual o Excel masivo) → 2. Dirección de Salud aprueba → 3. TI descarga CSV oficial para Microsoft 365.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('BANDEJA')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+              activeTab === 'BANDEJA'
+                ? 'bg-[#016098] text-white shadow'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            Bandeja de Solicitudes ({solicitudes.length})
+          </button>
+          {permisos.puede_crear && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('NUEVA')}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+                activeTab === 'NUEVA'
+                  ? 'bg-[#39BABD] text-white shadow'
+                  : 'bg-teal-50 text-teal-800 border border-teal-200 hover:bg-teal-100'
+              }`}
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Nueva Solicitud (Manual / Excel)</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`p-3.5 rounded-xl text-xs font-bold border flex items-center justify-between ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="underline ml-4 cursor-pointer">
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {/* Tarjetas Resumen Rápido */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('BANDEJA');
+            setFiltroEstado(filtroEstado === 'PENDIENTE_APROBACION' ? '' : 'PENDIENTE_APROBACION');
+          }}
+          className={`p-4 rounded-2xl border text-left transition cursor-pointer ${
+            filtroEstado === 'PENDIENTE_APROBACION' ? 'bg-amber-50 border-amber-400 shadow-sm' : 'bg-white border-slate-200 hover:border-amber-300'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase text-amber-700">Pendientes Dirección Salud</div>
+          <div className="text-2xl font-black text-amber-900 mt-1">{countPend}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('BANDEJA');
+            setFiltroEstado(filtroEstado === 'APROBADA_SALUD' ? '' : 'APROBADA_SALUD');
+          }}
+          className={`p-4 rounded-2xl border text-left transition cursor-pointer ${
+            filtroEstado === 'APROBADA_SALUD' ? 'bg-blue-50 border-[#016098] shadow-sm' : 'bg-white border-slate-200 hover:border-blue-300'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase text-[#016098]">Aprobadas — Cola TI</div>
+          <div className="text-2xl font-black text-[#016098] mt-1">{countAprob}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('BANDEJA');
+            setFiltroEstado(filtroEstado === 'COMPLETADA' ? '' : 'COMPLETADA');
+          }}
+          className={`p-4 rounded-2xl border text-left transition cursor-pointer ${
+            filtroEstado === 'COMPLETADA' ? 'bg-emerald-50 border-emerald-400 shadow-sm' : 'bg-white border-slate-200 hover:border-emerald-300'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase text-emerald-700">Completadas en M365</div>
+          <div className="text-2xl font-black text-emerald-900 mt-1">{countComp}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('BANDEJA');
+            setFiltroEstado(filtroEstado === 'RECHAZADA' ? '' : 'RECHAZADA');
+          }}
+          className={`p-4 rounded-2xl border text-left transition cursor-pointer ${
+            filtroEstado === 'RECHAZADA' ? 'bg-rose-50 border-rose-400 shadow-sm' : 'bg-white border-slate-200 hover:border-rose-300'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase text-rose-700">Rechazadas</div>
+          <div className="text-2xl font-black text-rose-900 mt-1">{countRech}</div>
+        </button>
+      </div>
+
+      {/* =====================================================================
+          PESTAÑA 1: BANDEJA DE SOLICITUDES
+      ===================================================================== */}
+      {activeTab === 'BANDEJA' && (
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+          <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col md:flex-row gap-3 items-center justify-between">
+            <input
+              type="text"
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+              placeholder="Buscar por código, CESFAM, solicitante, RUT o correo..."
+              className="w-full md:w-96 rounded-xl border border-slate-300 px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#016098]"
+            />
+            <div className="flex items-center gap-2 w-full md:w-auto">
+              <select
+                value={filtroEstado}
+                onChange={(e) => setFiltroEstado(e.target.value)}
+                className="flex-1 md:flex-none rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-700"
+              >
+                <option value="">Estado: Todos</option>
+                <option value="PENDIENTE_APROBACION">Pendiente Dirección Salud</option>
+                <option value="APROBADA_SALUD">Aprobada — Lista para TI</option>
+                <option value="COMPLETADA">Completada por TI</option>
+                <option value="RECHAZADA">Rechazada</option>
+              </select>
+              <button
+                type="button"
+                onClick={cargarSolicitudes}
+                className="px-3 py-2 rounded-xl bg-[#016098] text-white text-xs font-bold hover:bg-[#024a8d] cursor-pointer"
+                title="Actualizar"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="p-10 text-center text-xs text-slate-500">Cargando solicitudes de Salud...</div>
+          ) : solicitudesFiltradas.length === 0 ? (
+            <div className="p-12 text-center text-xs text-slate-500">
+              No hay solicitudes registradas para el filtro actual.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] uppercase text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="py-3 px-4 font-bold">Código / Fecha</th>
+                    <th className="py-3 px-4 font-bold">Establecimiento Salud</th>
+                    <th className="py-3 px-4 font-bold">Solicitante</th>
+                    <th className="py-3 px-4 font-bold text-center">Cuentas</th>
+                    <th className="py-3 px-4 font-bold">Licencias</th>
+                    <th className="py-3 px-4 font-bold text-center">Estado</th>
+                    <th className="py-3 px-4 font-bold text-right">Acción</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {solicitudesFiltradas.map((s) => {
+                    const badge = getEstadoBadge(s.estado);
+                    const BadgeIcon = badge.icon;
+                    const licMap = s.estado === 'PENDIENTE_APROBACION' ? s.resumen_licencias : s.resumen_aprobadas;
+                    return (
+                      <tr key={s.id} className="hover:bg-slate-50/80 transition">
+                        <td className="py-3 px-4">
+                          <div className="font-mono font-extrabold text-[#016098]">{s.codigo_solicitud}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {new Date(s.created_at).toLocaleString('es-CL')}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-bold text-slate-800">{s.establecimiento_nombre}</td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-800">{s.solicitante_nombre}</div>
+                          <div className="text-[11px] text-slate-400 font-mono">{s.solicitante_username}</div>
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span className="px-2.5 py-1 rounded-full bg-slate-100 font-extrabold text-slate-800">
+                            {s.total_items}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex flex-wrap gap-1">
+                            {licMap?.O365_E3 > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-blue-100 text-[#016098] font-bold text-[10px]">
+                                E3: {licMap.O365_E3}
+                              </span>
+                            )}
+                            {licMap?.O365_E1 > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-teal-100 text-teal-800 font-bold text-[10px]">
+                                E1: {licMap.O365_E1}
+                              </span>
+                            )}
+                            {licMap?.M365_BUSINESS_BASIC > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
+                                Basic: {licMap.M365_BUSINESS_BASIC}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${badge.cls}`}>
+                            <BadgeIcon className="w-3 h-3" />
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => abrirDetalle(s)}
+                            className="px-3 py-1.5 rounded-lg bg-[#016098] hover:bg-[#024a8d] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>
+                              {s.estado === 'PENDIENTE_APROBACION' && permisos.puede_aprobar
+                                ? 'Revisar / Aprobar'
+                                : s.estado === 'APROBADA_SALUD' && permisos.puede_exportar_ti
+                                ? 'Descargar CSV TI'
+                                : 'Ver Detalle'}
+                            </span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =====================================================================
+          PESTAÑA 2: NUEVA SOLICITUD (INDIVIDUAL O CARGA MASIVA EXCEL 30+)
+      ===================================================================== */}
+      {activeTab === 'NUEVA' && permisos.puede_crear && (
+        <form onSubmit={handleEnviarSolicitud} className="space-y-5">
+          {/* Bloque A: Datos del Establecimiento + Carga Masiva Excel */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3">
+              <h2 className="text-sm font-extrabold text-[#016098]">1. Establecimiento Solicitante</h2>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Establecimiento / Unidad de Salud *
+                </label>
+                <select
+                  required
+                  disabled={user?.rol_acceso === 'SOLICITANTE_SALUD' && Boolean(user?.establecimiento_id)}
+                  value={estSeleccionado}
+                  onChange={(e) => setEstSeleccionado(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-800 disabled:bg-slate-100"
+                >
+                  <option value="">-- Seleccione CESFAM / Unidad de Salud --</option>
+                  {establecimientosSalud.map((est) => (
+                    <option key={est.id} value={est.id}>
+                      [{est.codigo_unidad}] {est.nombre}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Observación / Justificación General (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={obsSolicitante}
+                  onChange={(e) => setObsSolicitante(e.target.value)}
+                  placeholder="Ej: Ingreso dotación nueva campaña invierno / reemplazos mes actual"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="bg-teal-50/60 p-5 rounded-2xl shadow-sm border border-teal-200 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-extrabold text-teal-900 flex items-center gap-1.5">
+                  <FileSpreadsheet className="w-4 h-4 text-teal-700" />
+                  <span>Carga Masiva desde Excel (Ideal para 10, 30 o más cuentas)</span>
+                </h2>
+              </div>
+              <p className="text-xs text-teal-800">
+                Descarga la plantilla oficial, llénala con tus funcionarios y súbela aquí. El sistema normalizará los nombres, cargos y generará los correos <code>@cmds-salud.cl</code> sin duplicados automáticamente.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={descargarPlantilla}
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-teal-100 text-teal-900 border border-teal-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>1. Descargar Plantilla Excel</span>
+                </button>
+
+                <label className="px-3.5 py-2 rounded-xl bg-[#016098] hover:bg-[#024a8d] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{parsingExcel ? 'Leyendo Excel...' : '2. Subir Excel de Funcionarios'}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleSubirExcel}
+                    disabled={parsingExcel}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {parseWarnings.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                  <strong>Advertencias del archivo:</strong> {parseWarnings.join(' · ')}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Bloque B: Grilla editable de funcionarios */}
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-slate-800">
+                2. Detalle de Cuentas Solicitadas ({itemsDraft.length} fila{itemsDraft.length === 1 ? '' : 's'})
+              </div>
+              <button
+                type="button"
+                onClick={addDraftRow}
+                className="px-3 py-1.5 rounded-lg bg-[#016098] hover:bg-[#024a8d] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Agregar Fila Manual</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="py-2.5 px-3">#</th>
+                    <th className="py-2.5 px-3">Nombres *</th>
+                    <th className="py-2.5 px-3">Apellidos *</th>
+                    <th className="py-2.5 px-3">RUT</th>
+                    <th className="py-2.5 px-3">Cargo / Puesto</th>
+                    <th className="py-2.5 px-3">Licencia</th>
+                    <th className="py-2.5 px-3">Correo Sugerido (@cmds-salud.cl)</th>
+                    <th className="py-2.5 px-3">Observación</th>
+                    <th className="py-2.5 px-3 text-center">Quitar</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {itemsDraft.map((row, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50/50">
+                      <td className="py-2 px-3 font-mono text-slate-400">{idx + 1}</td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          required
+                          value={row.nombres}
+                          onChange={(e) => updateDraftRow(idx, 'nombres', e.target.value)}
+                          placeholder="JUAN CARLOS"
+                          className="w-36 rounded-lg border border-slate-300 px-2 py-1.5 text-xs uppercase"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          required
+                          value={row.apellidos}
+                          onChange={(e) => updateDraftRow(idx, 'apellidos', e.target.value)}
+                          placeholder="PEREZ SOTO"
+                          className="w-36 rounded-lg border border-slate-300 px-2 py-1.5 text-xs uppercase"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={row.rut}
+                          onChange={(e) => updateDraftRow(idx, 'rut', e.target.value)}
+                          placeholder="16.543.210-K"
+                          className="w-28 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={row.cargo}
+                          onChange={(e) => updateDraftRow(idx, 'cargo', e.target.value)}
+                          placeholder="Cirujano Dentista / TENS"
+                          className="w-36 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <select
+                          value={row.licencia_solicitada}
+                          onChange={(e) => updateDraftRow(idx, 'licencia_solicitada', e.target.value)}
+                          className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-bold text-[#016098]"
+                        >
+                          <option value="O365_E3">Office 365 E3</option>
+                          <option value="O365_E1">Office 365 E1</option>
+                          <option value="M365_BUSINESS_BASIC">Business Basic</option>
+                        </select>
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={row.correo_sugerido}
+                          onChange={(e) => updateDraftRow(idx, 'correo_sugerido', e.target.value)}
+                          placeholder="(automático)"
+                          className="w-48 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono text-slate-700"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={row.observacion}
+                          onChange={(e) => updateDraftRow(idx, 'observacion', e.target.value)}
+                          placeholder="Opcional"
+                          className="w-32 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                        />
+                      </td>
+                      <td className="py-2 px-2 text-center">
+                        <button
+                          type="button"
+                          onClick={() => removeDraftRow(idx)}
+                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          title="Eliminar fila"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500">
+                Si dejas el correo vacío, el sistema lo genera automáticamente sin colisiones (<code>nombre.apellido@cmds-salud.cl</code>).
+              </span>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-5 py-2.5 rounded-xl bg-[#016098] hover:bg-[#024a8d] text-white text-xs font-extrabold inline-flex items-center gap-2 shadow cursor-pointer disabled:opacity-60"
+              >
+                <Send className="w-4 h-4" />
+                <span>{submitting ? 'Enviando...' : `Enviar Solicitud a Dirección de Salud (${itemsDraft.length})`}</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* =====================================================================
+          MODAL DETALLE / APROBACIÓN DIRECCIÓN SALUD / EXPORTACIÓN CSV TI
+      ===================================================================== */}
+      {selectedSol && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
+            <div className="px-6 py-4 bg-[#016098] text-white flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-mono text-blue-200">{selectedSol.codigo_solicitud}</div>
+                <h3 className="text-base font-extrabold">
+                  {selectedSol.establecimiento_nombre} — {selectedSol.total_items} cuenta(s) solicitada(s)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedSol(null)}
+                className="text-blue-100 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 overflow-y-auto">
+              {/* Metadatos */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-500">Solicitado por</span>
+                  <div className="font-bold text-slate-800">{selectedSol.solicitante_nombre}</div>
+                  <div className="text-[11px] text-slate-500">{new Date(selectedSol.created_at).toLocaleString('es-CL')}</div>
+                  {selectedSol.observacion_solicitante && (
+                    <div className="text-[11px] italic text-slate-600 mt-1">"{selectedSol.observacion_solicitante}"</div>
+                  )}
+                </div>
+
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-500">Revisión Dirección de Salud</span>
+                  <div className="font-bold text-slate-800">
+                    {selectedSol.aprobador_nombre || 'Pendiente de revisión'}
+                  </div>
+                  {selectedSol.fecha_aprobacion && (
+                    <div className="text-[11px] text-slate-500">
+                      {new Date(selectedSol.fecha_aprobacion).toLocaleString('es-CL')}
+                    </div>
+                  )}
+                  {selectedSol.observacion_aprobacion && (
+                    <div className="text-[11px] italic text-slate-600 mt-1">"{selectedSol.observacion_aprobacion}"</div>
+                  )}
+                </div>
+
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-500">Ejecución TI (Microsoft 365)</span>
+                  <div className="font-bold text-slate-800">
+                    {selectedSol.ejecutor_ti_nombre || 'Pendiente de carga en M365'}
+                  </div>
+                  {selectedSol.fecha_ejecucion_ti && (
+                    <div className="text-[11px] text-slate-500">
+                      {new Date(selectedSol.fecha_ejecucion_ti).toLocaleString('es-CL')}
+                    </div>
+                  )}
+                  {selectedSol.observacion_ti && (
+                    <div className="text-[11px] italic text-slate-600 mt-1">"{selectedSol.observacion_ti}"</div>
+                  )}
+                </div>
+              </div>
+
+              {/* PANEL TI: DESCARGA CSV OFICIAL MICROSOFT 365 AGRUPADO POR LICENCIA */}
+              {(selectedSol.estado === 'APROBADA_SALUD' || selectedSol.estado === 'COMPLETADA') &&
+                permisos.puede_exportar_ti && (
+                  <div className="p-4 rounded-2xl bg-blue-50 border-2 border-[#016098]/30 space-y-3">
+                    <div className="flex items-center gap-2 text-[#016098] font-extrabold text-sm">
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>Panel TI — Descarga de CSV Oficial para Microsoft 365 (Import_User_Sample.csv)</span>
+                    </div>
+                    <p className="text-xs text-slate-700">
+                      Descarga los archivos separados por tipo de licencia para subirlos en{' '}
+                      <strong>admin.cloud.microsoft → Usuarios activos → Agregar varios usuarios</strong>:
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {selectedSol.resumen_aprobadas?.O365_E3 > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => descargarCsvM365(selectedSol, 'O365_E3')}
+                          className="px-3.5 py-2 rounded-xl bg-[#016098] hover:bg-[#024a8d] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>CSV M365 — Office 365 E3 ({selectedSol.resumen_aprobadas.O365_E3})</span>
+                        </button>
+                      )}
+                      {selectedSol.resumen_aprobadas?.O365_E1 > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => descargarCsvM365(selectedSol, 'O365_E1')}
+                          className="px-3.5 py-2 rounded-xl bg-[#39BABD] hover:bg-teal-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>CSV M365 — Office 365 E1 ({selectedSol.resumen_aprobadas.O365_E1})</span>
+                        </button>
+                      )}
+                      {selectedSol.resumen_aprobadas?.M365_BUSINESS_BASIC > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => descargarCsvM365(selectedSol, 'M365_BUSINESS_BASIC')}
+                          className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>CSV M365 — Business Basic ({selectedSol.resumen_aprobadas.M365_BUSINESS_BASIC})</span>
+                        </button>
+                      )}
+                      {selectedSol.total_aprobados > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => descargarCsvM365(selectedSol, 'TODAS')}
+                          className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>CSV Todo Junto ({selectedSol.total_aprobados})</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {selectedSol.estado === 'APROBADA_SALUD' && (
+                      <div className="pt-3 border-t border-blue-200 flex flex-col sm:flex-row gap-2 items-center">
+                        <input
+                          type="text"
+                          value={obsTi}
+                          onChange={(e) => setObsTi(e.target.value)}
+                          placeholder="Observación TI (ej: CSV importado OK en admin.cloud.microsoft)"
+                          className="flex-1 w-full rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={processingAction}
+                          onClick={handleCompletarTi}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer shrink-0"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Marcar como Completada en M365</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              {/* Tabla de Funcionarios */}
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3">#</th>
+                      <th className="py-2.5 px-3">Nombre Completo</th>
+                      <th className="py-2.5 px-3">RUT</th>
+                      <th className="py-2.5 px-3">Cargo</th>
+                      <th className="py-2.5 px-3">Correo (@cmds-salud.cl)</th>
+                      <th className="py-2.5 px-3">Licencia</th>
+                      <th className="py-2.5 px-3 text-center">Estado Ítem</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(selectedSol.items || []).map((it: any, idx: number) => {
+                      const canEditReview = selectedSol.estado === 'PENDIENTE_APROBACION' && permisos.puede_aprobar;
+                      const rv = revItems[it.id];
+                      return (
+                        <tr key={it.id} className="hover:bg-slate-50/50">
+                          <td className="py-2.5 px-3 font-mono text-slate-400">{idx + 1}</td>
+                          <td className="py-2.5 px-3 font-bold text-slate-800">{it.nombre_completo}</td>
+                          <td className="py-2.5 px-3 font-mono text-slate-600">{it.rut || '-'}</td>
+                          <td className="py-2.5 px-3 text-slate-700">{it.cargo || '-'}</td>
+                          <td className="py-2.5 px-3 font-mono">
+                            {canEditReview ? (
+                              <input
+                                type="text"
+                                value={rv?.correo_sugerido || ''}
+                                onChange={(e) =>
+                                  setRevItems((prev) => ({
+                                    ...prev,
+                                    [it.id]: { ...prev[it.id], correo_sugerido: e.target.value }
+                                  }))
+                                }
+                                className="w-52 rounded border border-slate-300 px-2 py-1 text-xs font-mono"
+                              />
+                            ) : (
+                              <span className="text-[#016098] font-semibold">{it.correo_sugerido}</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {canEditReview ? (
+                              <select
+                                value={rv?.licencia_aprobada || 'O365_E3'}
+                                onChange={(e) =>
+                                  setRevItems((prev) => ({
+                                    ...prev,
+                                    [it.id]: { ...prev[it.id], licencia_aprobada: e.target.value }
+                                  }))
+                                }
+                                className="rounded border border-slate-300 px-2 py-1 text-xs font-bold text-[#016098]"
+                              >
+                                <option value="O365_E3">Office 365 E3</option>
+                                <option value="O365_E1">Office 365 E1</option>
+                                <option value="M365_BUSINESS_BASIC">Business Basic</option>
+                              </select>
+                            ) : (
+                              <span className="font-bold text-slate-800">
+                                {LIC_LABELS[it.licencia_aprobada || it.licencia_solicitada] || it.licencia_solicitada}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            {canEditReview ? (
+                              <select
+                                value={rv?.estado_item || 'APROBADO'}
+                                onChange={(e) =>
+                                  setRevItems((prev) => ({
+                                    ...prev,
+                                    [it.id]: { ...prev[it.id], estado_item: e.target.value }
+                                  }))
+                                }
+                                className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold border ${
+                                  rv?.estado_item === 'RECHAZADO'
+                                    ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                    : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                }`}
+                              >
+                                <option value="APROBADO">APROBADO</option>
+                                <option value="RECHAZADO">RECHAZADO</option>
+                              </select>
+                            ) : (
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                  it.estado_item === 'CREADO_M365' || it.estado_item === 'APROBADO'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : it.estado_item === 'RECHAZADO'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {it.estado_item}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* ACCIONES DE APROBACIÓN DIRECCIÓN DE SALUD */}
+              {selectedSol.estado === 'PENDIENTE_APROBACION' && permisos.puede_aprobar && (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3">
+                  <div className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    <span>Resolución Dirección de Salud</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={obsAprobacion}
+                    onChange={(e) => setObsAprobacion(e.target.value)}
+                    placeholder="Observación de aprobación o motivo de rechazo (opcional)"
+                    className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs"
+                  />
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={processingAction}
+                      onClick={() => handleRevisar('RECHAZAR')}
+                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      <span>Rechazar Solicitud</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={processingAction}
+                      onClick={() => handleRevisar('APROBAR')}
+                      className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Aprobar Solicitud y Derivar a TI</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

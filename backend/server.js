@@ -393,6 +393,7 @@ app.post('/api/auth/login', loginIpLimiter, async (req, res) => {
       cargo: user.cargo,
       rol_acceso: user.rol_acceso,
       ambito: user.ambito,
+      establecimiento_id: user.establecimiento_id || null,
       debe_cambiar_clave: Boolean(user.debe_cambiar_clave)
     };
 
@@ -1984,6 +1985,7 @@ app.post('/api/sistema-usuarios', requireAuth, requireSystemAdmin, async (req, r
       password,
       rol_acceso,
       ambito,
+      establecimiento_id,
       debe_cambiar_clave
     } = req.body;
     const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
@@ -1992,7 +1994,7 @@ app.post('/api/sistema-usuarios', requireAuth, requireSystemAdmin, async (req, r
       return res.status(400).json({ error: 'Todos los campos principales son obligatorios.' });
     }
 
-    const rolesValidos = ['ADMIN_SISTEMA', 'GESTOR', 'VISUALIZADOR'];
+    const rolesValidos = ['ADMIN_SISTEMA', 'GESTOR', 'VISUALIZADOR', 'SOLICITANTE_SALUD', 'APROBADOR_SALUD'];
     const ambitosValidos = ['GLOBAL', 'ADMINISTRACION', 'EDUCACION', 'SALUD'];
 
     if (!rolesValidos.includes(rol_acceso)) {
@@ -2001,6 +2003,7 @@ app.post('/api/sistema-usuarios', requireAuth, requireSystemAdmin, async (req, r
     if (!ambitosValidos.includes(ambito)) {
       return res.status(400).json({ error: 'Perfil sectorial inválido.' });
     }
+    const estIdFinal = establecimiento_id ? Number(establecimiento_id) : null;
 
     const valPass = validateStrongPassword(password);
     if (!valPass.valid) {
@@ -2020,8 +2023,8 @@ app.post('/api/sistema-usuarios', requireAuth, requireSystemAdmin, async (req, r
     if (isPgAvailable() && pool) {
       await pool.query(
         `INSERT INTO usuarios_sistema
-         (username, nombre_completo, email, cargo, password_hash, rol_acceso, ambito, debe_cambiar_clave, activo, intentos_fallidos, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, 0, $9)`,
+         (username, nombre_completo, email, cargo, password_hash, rol_acceso, ambito, establecimiento_id, debe_cambiar_clave, activo, intentos_fallidos, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE, 0, $10)`,
         [
           cleanUsername,
           String(nombre_completo).trim(),
@@ -2030,6 +2033,7 @@ app.post('/api/sistema-usuarios', requireAuth, requireSystemAdmin, async (req, r
           hash,
           rol_acceso,
           ambito,
+          estIdFinal,
           debe_cambiar_clave !== false,
           nowIso
         ]
@@ -2046,6 +2050,7 @@ app.post('/api/sistema-usuarios', requireAuth, requireSystemAdmin, async (req, r
         password_hash: hash,
         rol_acceso,
         ambito,
+        establecimiento_id: estIdFinal,
         debe_cambiar_clave: debe_cambiar_clave !== false,
         activo: true,
         intentos_fallidos: 0,
@@ -2077,7 +2082,7 @@ app.post('/api/sistema-usuarios', requireAuth, requireSystemAdmin, async (req, r
 app.put('/api/sistema-usuarios/:id', requireAuth, requireSystemAdmin, async (req, res) => {
   try {
     const targetId = Number(req.params.id);
-    const { nombre_completo, email, cargo, rol_acceso, ambito, activo, desbloquear } = req.body;
+    const { nombre_completo, email, cargo, rol_acceso, ambito, establecimiento_id, activo, desbloquear } = req.body;
     const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
 
     const state = await getFullState();
@@ -2090,20 +2095,28 @@ app.put('/api/sistema-usuarios/:id', requireAuth, requireSystemAdmin, async (req
       return res.status(400).json({ error: 'No puede desactivar su propia cuenta de administrador en sesión.' });
     }
 
+    const estIdUpdated =
+      establecimiento_id !== undefined
+        ? establecimiento_id
+          ? Number(establecimiento_id)
+          : null
+        : target.establecimiento_id || null;
+
     const pool = getPool();
     if (isPgAvailable() && pool) {
       await pool.query(
         `UPDATE usuarios_sistema
-         SET nombre_completo = $1, email = $2, cargo = $3, rol_acceso = $4, ambito = $5, activo = $6,
-             intentos_fallidos = CASE WHEN $7 = TRUE THEN 0 ELSE intentos_fallidos END,
-             bloqueado_hasta = CASE WHEN $7 = TRUE THEN NULL ELSE bloqueado_hasta END
-         WHERE id = $8`,
+         SET nombre_completo = $1, email = $2, cargo = $3, rol_acceso = $4, ambito = $5, establecimiento_id = $6, activo = $7,
+             intentos_fallidos = CASE WHEN $8 = TRUE THEN 0 ELSE intentos_fallidos END,
+             bloqueado_hasta = CASE WHEN $8 = TRUE THEN NULL ELSE bloqueado_hasta END
+         WHERE id = $9`,
         [
           nombre_completo ?? target.nombre_completo,
           email ?? target.email,
           cargo ?? target.cargo,
           rol_acceso ?? target.rol_acceso,
           ambito ?? target.ambito,
+          estIdUpdated,
           activo !== undefined ? Boolean(activo) : target.activo,
           Boolean(desbloquear),
           targetId
@@ -2118,6 +2131,7 @@ app.put('/api/sistema-usuarios/:id', requireAuth, requireSystemAdmin, async (req
         row.cargo = cargo ?? row.cargo;
         row.rol_acceso = rol_acceso ?? row.rol_acceso;
         row.ambito = ambito ?? row.ambito;
+        row.establecimiento_id = estIdUpdated;
         if (activo !== undefined) row.activo = Boolean(activo);
         if (desbloquear) {
           row.intentos_fallidos = 0;
@@ -2859,6 +2873,759 @@ app.post('/api/m365-sync/run', requireAuth, requireWriteAccess, async (req, res)
       status: 'error',
       error: err.message || 'Error ejecutando la sincronización con Microsoft 365.'
     });
+  }
+});
+
+// ============================================================================
+// MÓDULO DE SOLICITUDES DE CREACIÓN DE CUENTAS SALUD (@cmds-salud.cl)
+// Flujo: Director Establecimiento -> Dirección de Salud (Aprobación) -> TI (CSV M365)
+// ============================================================================
+function stripAccentsSalud(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/ñ/gi, 'n')
+    .replace(/[^a-zA-Z0-9\s._-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeSaludUpper(str) {
+  return String(str || '')
+    .replace(/[\u00A0\s]+/g, ' ')
+    .trim()
+    .toLocaleUpperCase('es-CL');
+}
+
+const SALUD_ACRONYMS = new Set([
+  'TENS', 'TONS', 'SIGGES', 'SOME', 'SAPU', 'SAR', 'OIRS', 'CESFAM', 'CECOSF',
+  'PNAC', 'APS', 'GES', 'TI', 'RRHH', 'UAPO', 'CCR', 'COSAM', 'CHCC', 'II'
+]);
+const SALUD_LOWER = new Set(['de', 'del', 'la', 'las', 'el', 'los', 'y', 'e', 'en', 'a', 'con', 'para', 'por']);
+
+function normalizeSaludTitle(str) {
+  const s = String(str || '').replace(/[\u00A0\s]+/g, ' ').trim();
+  if (!s) return '';
+  return s
+    .split(' ')
+    .map((tok, idx) => {
+      if (tok === '-' || tok === '/') return tok;
+      const up = tok.toLocaleUpperCase('es-CL');
+      if (SALUD_ACRONYMS.has(up)) return up;
+      const low = tok.toLocaleLowerCase('es-CL');
+      if (idx > 0 && SALUD_LOWER.has(low)) return low;
+      return low.charAt(0).toLocaleUpperCase('es-CL') + low.slice(1);
+    })
+    .join(' ');
+}
+
+function normalizeLicenciaSalud(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s.includes('BASIC') || s.includes('BUSINESS')) return 'M365_BUSINESS_BASIC';
+  if (s === 'E1' || s === 'A1' || s.includes('O365_E1') || s.includes('E1')) return 'O365_E1';
+  return 'O365_E3';
+}
+
+function generarCorreoSaludSinColision(nombres, apellidos, existingSet) {
+  const nomParts = stripAccentsSalud(nombres).toLowerCase().split(' ').filter(Boolean);
+  const apeParts = stripAccentsSalud(apellidos).toLowerCase().split(' ').filter(Boolean);
+  const pNom = nomParts[0] || 'usuario';
+  const pApe = apeParts[0] || 'salud';
+  const sApeIni = apeParts[1] ? apeParts[1].charAt(0) : '';
+
+  const base1 = `${pNom}.${pApe}@cmds-salud.cl`;
+  if (!existingSet.has(base1)) {
+    existingSet.add(base1);
+    return base1;
+  }
+  if (sApeIni) {
+    const base2 = `${pNom}.${pApe}${sApeIni}@cmds-salud.cl`;
+    if (!existingSet.has(base2)) {
+      existingSet.add(base2);
+      return base2;
+    }
+  }
+  let n = 2;
+  while (existingSet.has(`${pNom}.${pApe}${n}@cmds-salud.cl`)) {
+    n++;
+  }
+  const finalMail = `${pNom}.${pApe}${n}@cmds-salud.cl`;
+  existingSet.add(finalMail);
+  return finalMail;
+}
+
+function canApproveSolicitudSalud(user) {
+  if (!user) return false;
+  if (user.rol_acceso === 'ADMIN_SISTEMA' || user.rol_acceso === 'APROBADOR_SALUD') return true;
+  return user.rol_acceso === 'GESTOR' && (user.ambito === 'SALUD' || user.ambito === 'GLOBAL');
+}
+
+function canCreateSolicitudSalud(user) {
+  if (!user) return false;
+  if (user.rol_acceso === 'SOLICITANTE_SALUD') return true;
+  return canApproveSolicitudSalud(user);
+}
+
+function csvEscapeField(val) {
+  const s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+  if (s.includes(',') || s.includes('"') || s.includes(';')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
+  try {
+    const state = await getFullState();
+    const establecimientosSalud = (state.establecimientos || []).filter(e => e.sector === 'SALUD');
+    const pool = getPool();
+
+    let solicitudes = [];
+    if (isPgAvailable() && pool) {
+      const solRes = await pool.query('SELECT * FROM solicitudes_cuentas_salud ORDER BY created_at DESC, id DESC');
+      const itemsRes = await pool.query('SELECT * FROM solicitudes_cuentas_items ORDER BY id ASC');
+      const itemsBySol = new Map();
+      for (const it of itemsRes.rows) {
+        if (!itemsBySol.has(it.solicitud_id)) itemsBySol.set(it.solicitud_id, []);
+        itemsBySol.get(it.solicitud_id).push(it);
+      }
+      solicitudes = solRes.rows.map(s => ({
+        ...s,
+        items: itemsBySol.get(s.id) || []
+      }));
+    } else {
+      const store = readLocalStore();
+      const sols = Array.isArray(store.solicitudes_cuentas_salud) ? store.solicitudes_cuentas_salud : [];
+      const its = Array.isArray(store.solicitudes_cuentas_items) ? store.solicitudes_cuentas_items : [];
+      solicitudes = sols
+        .map(s => ({ ...s, items: its.filter(i => i.solicitud_id === s.id) }))
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    }
+
+    // Filtrar según rol: SOLICITANTE_SALUD solo ve su establecimiento (o sus propias solicitudes)
+    if (req.user.rol_acceso === 'SOLICITANTE_SALUD') {
+      solicitudes = solicitudes.filter(
+        s =>
+          (req.user.establecimiento_id && Number(s.establecimiento_id) === Number(req.user.establecimiento_id)) ||
+          Number(s.solicitante_id) === Number(req.user.id)
+      );
+    }
+
+    // Agregar contadores rápidos por licencia aprobada/solicitada
+    const enriched = solicitudes.map(s => {
+      const counts = { O365_E3: 0, O365_E1: 0, M365_BUSINESS_BASIC: 0 };
+      const approvedCounts = { O365_E3: 0, O365_E1: 0, M365_BUSINESS_BASIC: 0 };
+      for (const it of s.items) {
+        const lSol = it.licencia_solicitada || 'O365_E3';
+        if (counts[lSol] !== undefined) counts[lSol]++;
+        if (it.estado_item === 'APROBADO' || it.estado_item === 'CREADO_M365') {
+          const lApr = it.licencia_aprobada || lSol;
+          if (approvedCounts[lApr] !== undefined) approvedCounts[lApr]++;
+        }
+      }
+      return {
+        ...s,
+        total_items: s.items.length,
+        total_aprobados: s.items.filter(i => i.estado_item === 'APROBADO' || i.estado_item === 'CREADO_M365').length,
+        resumen_licencias: counts,
+        resumen_aprobadas: approvedCounts
+      };
+    });
+
+    res.json({
+      solicitudes: enriched,
+      establecimientos_salud: establecimientosSalud,
+      permisos: {
+        puede_crear: canCreateSolicitudSalud(req.user),
+        puede_aprobar: canApproveSolicitudSalud(req.user),
+        puede_exportar_ti: req.user.rol_acceso === 'ADMIN_SISTEMA'
+      }
+    });
+  } catch (err) {
+    console.error('[GET SOLICITUDES SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error cargando las solicitudes de cuentas de Salud.' });
+  }
+});
+
+app.get('/api/solicitudes-salud/plantilla-excel', requireAuth, (req, res) => {
+  try {
+    const ejemplo = [
+      {
+        Nombres: 'JUAN CARLOS',
+        Apellidos: 'PEREZ SOTO',
+        RUT: '16.543.210-K',
+        Cargo: 'Cirujano Dentista',
+        Licencia_Solicitada: 'E3',
+        Telefono_Oficina: '',
+        Telefono_Movil: '+56912345678',
+        Correo_Alternativo: '',
+        Observacion: 'Nuevo ingreso dotación clínica'
+      },
+      {
+        Nombres: 'MARIA IGNACIA',
+        Apellidos: 'GONZALEZ RUIZ',
+        RUT: '18.765.432-1',
+        Cargo: 'Auxiliar de Servicio',
+        Licencia_Solicitada: 'E1',
+        Telefono_Oficina: '',
+        Telefono_Movil: '',
+        Correo_Alternativo: '',
+        Observacion: 'Reemplazo turno CESFAM'
+      }
+    ];
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(ejemplo);
+    ws['!cols'] = [
+      { wch: 24 },
+      { wch: 24 },
+      { wch: 16 },
+      { wch: 26 },
+      { wch: 20 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 26 },
+      { wch: 32 }
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'SOLICITUD_CUENTAS_SALUD');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    res.setHeader('Content-Disposition', 'attachment; filename="Plantilla_Solicitud_Cuentas_Salud_CMDS.xlsx"');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.send(buf);
+  } catch (err) {
+    console.error('[PLANTILLA SOLICITUD SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error generando la plantilla Excel.' });
+  }
+});
+
+app.post('/api/solicitudes-salud/parse-excel', requireAuth, upload.single('archivo'), async (req, res) => {
+  try {
+    if (!canCreateSolicitudSalud(req.user)) {
+      return res.status(403).json({ error: 'No tiene permisos para cargar solicitudes de Salud.' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ error: 'Debe adjuntar un archivo Excel (.xlsx, .xls) o CSV.' });
+    }
+
+    const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+    if (!rows.length) {
+      return res.status(400).json({ error: 'El archivo cargado no contiene filas de datos.' });
+    }
+
+    const state = await getFullState();
+    const existingSet = new Set();
+    for (const u of state.usuarios_m365 || []) {
+      if (u.email) existingSet.add(String(u.email).toLowerCase());
+      if (u.email_alias) existingSet.add(String(u.email_alias).toLowerCase());
+    }
+
+    const getCol = (r, keys) => {
+      const lower = {};
+      for (const [k, v] of Object.entries(r)) {
+        lower[String(k).trim().toLowerCase()] = v;
+      }
+      for (const k of keys) {
+        const val = lower[k.toLowerCase()];
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+          return String(val).trim();
+        }
+      }
+      return '';
+    };
+
+    const items = [];
+    const warnings = [];
+
+    rows.forEach((r, idx) => {
+      let nombres = getCol(r, ['nombres', 'nombre', 'first name', 'givenname']);
+      let apellidos = getCol(r, ['apellidos', 'apellido', 'last name', 'surname']);
+      const nombreCompletoRaw = getCol(r, ['nombre completo', 'nombre_completo', 'display name', 'funcionario']);
+
+      if (!nombres && !apellidos && nombreCompletoRaw) {
+        const parts = nombreCompletoRaw.trim().split(/\s+/);
+        if (parts.length >= 3) {
+          nombres = parts.slice(0, parts.length - 2).join(' ');
+          apellidos = parts.slice(parts.length - 2).join(' ');
+        } else {
+          nombres = parts[0] || '';
+          apellidos = parts.slice(1).join(' ');
+        }
+      }
+
+      if (!nombres || !apellidos) {
+        warnings.push(`Fila ${idx + 2}: omitida por faltar Nombres o Apellidos.`);
+        return;
+      }
+
+      const nombresNorm = normalizeSaludUpper(nombres);
+      const apellidosNorm = normalizeSaludUpper(apellidos);
+      const nombreCompleto = `${nombresNorm} ${apellidosNorm}`.trim();
+      const rut = getCol(r, ['rut', 'run']);
+      const cargo = normalizeSaludTitle(getCol(r, ['cargo', 'puesto', 'title', 'funcion', 'función']));
+      const licRaw = getCol(r, ['licencia_solicitada', 'licencia solicitada', 'licencia', 'tipo_licencia', 'plan']);
+      const licencia = normalizeLicenciaSalud(licRaw);
+      const telOficina = getCol(r, ['telefono_oficina', 'teléfono de la oficina', 'telefono', 'anexo']);
+      const telMovil = getCol(r, ['telefono_movil', 'teléfono móvil', 'celular', 'movil']);
+      const correoAlt = getCol(r, ['correo_alternativo', 'correo alternativo', 'email_personal']);
+      const observacion = getCol(r, ['observacion', 'observación', 'justificacion', 'justificación', 'comentario']);
+      const correoSugerido = generarCorreoSaludSinColision(nombresNorm, apellidosNorm, existingSet);
+
+      items.push({
+        rut,
+        nombres: nombresNorm,
+        apellidos: apellidosNorm,
+        nombre_completo: nombreCompleto,
+        cargo,
+        licencia_solicitada: licencia,
+        correo_sugerido: correoSugerido,
+        telefono_oficina: telOficina,
+        telefono_movil: telMovil,
+        correo_alternativo: correoAlt,
+        observacion
+      });
+    });
+
+    if (!items.length) {
+      return res.status(400).json({ error: 'No se encontraron filas válidas con Nombres y Apellidos.' });
+    }
+
+    res.json({
+      status: 'ok',
+      total: items.length,
+      items,
+      warnings
+    });
+  } catch (err) {
+    console.error('[PARSE EXCEL SOLICITUD SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error leyendo el archivo Excel de solicitud.' });
+  }
+});
+
+app.post('/api/solicitudes-salud', requireAuth, async (req, res) => {
+  try {
+    if (!canCreateSolicitudSalud(req.user)) {
+      return res.status(403).json({ error: 'No tiene permisos para crear solicitudes de cuentas de Salud.' });
+    }
+    const { establecimiento_id, observacion_solicitante, items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Debe incluir al menos un funcionario en la solicitud.' });
+    }
+
+    const state = await getFullState();
+    const estId =
+      req.user.rol_acceso === 'SOLICITANTE_SALUD' && req.user.establecimiento_id
+        ? Number(req.user.establecimiento_id)
+        : Number(establecimiento_id || 0);
+
+    const estObj = (state.establecimientos || []).find(e => Number(e.id) === estId && e.sector === 'SALUD');
+    if (!estObj) {
+      return res.status(400).json({ error: 'Debe seleccionar un establecimiento válido del Área de Salud.' });
+    }
+
+    const existingSet = new Set();
+    for (const u of state.usuarios_m365 || []) {
+      if (u.email) existingSet.add(String(u.email).toLowerCase());
+      if (u.email_alias) existingSet.add(String(u.email_alias).toLowerCase());
+    }
+
+    const deptoOficial = normalizeSaludTitle(estObj.nombre);
+    const preparedItems = items
+      .map(it => {
+        const nombres = normalizeSaludUpper(it.nombres);
+        const apellidos = normalizeSaludUpper(it.apellidos);
+        if (!nombres || !apellidos) return null;
+        const nombreCompleto = `${nombres} ${apellidos}`.trim();
+        let correo = String(it.correo_sugerido || '').trim().toLowerCase();
+        if (!correo || !correo.endsWith('@cmds-salud.cl')) {
+          correo = generarCorreoSaludSinColision(nombres, apellidos, existingSet);
+        } else {
+          existingSet.add(correo);
+        }
+        return {
+          rut: String(it.rut || '').trim(),
+          nombres,
+          apellidos,
+          nombre_completo: nombreCompleto,
+          cargo: normalizeSaludTitle(it.cargo || ''),
+          departamento: deptoOficial,
+          telefono_oficina: String(it.telefono_oficina || '').trim(),
+          telefono_movil: String(it.telefono_movil || '').trim(),
+          correo_alternativo: String(it.correo_alternativo || '').trim().toLowerCase(),
+          correo_sugerido: correo,
+          licencia_solicitada: normalizeLicenciaSalud(it.licencia_solicitada),
+          observacion: String(it.observacion || '').trim()
+        };
+      })
+      .filter(Boolean);
+
+    if (!preparedItems.length) {
+      return res.status(400).json({ error: 'Ningún registro tiene Nombres y Apellidos válidos.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const pool = getPool();
+    let createdSol = null;
+
+    if (isPgAvailable() && pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const cntRes = await client.query('SELECT COALESCE(MAX(id), 0)::int + 1 AS next_num FROM solicitudes_cuentas_salud');
+        const codigo = `SOL-SALUD-${year}-${String(cntRes.rows[0].next_num).padStart(4, '0')}`;
+
+        const solIns = await client.query(
+          `INSERT INTO solicitudes_cuentas_salud
+           (codigo_solicitud, establecimiento_id, establecimiento_nombre, solicitante_id, solicitante_username, solicitante_nombre, solicitante_email, estado, observacion_solicitante, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDIENTE_APROBACION', $8, $9, $9)
+           RETURNING *`,
+          [
+            codigo,
+            estObj.id,
+            estObj.nombre,
+            req.user.id,
+            req.user.username,
+            req.user.nombre_completo,
+            req.user.email || '',
+            String(observacion_solicitante || '').trim(),
+            nowIso
+          ]
+        );
+        createdSol = solIns.rows[0];
+
+        for (const pi of preparedItems) {
+          await client.query(
+            `INSERT INTO solicitudes_cuentas_items
+             (solicitud_id, rut, nombres, apellidos, nombre_completo, cargo, departamento, telefono_oficina, telefono_movil, correo_alternativo, correo_sugerido, licencia_solicitada, licencia_aprobada, estado_item, observacion, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,'PENDIENTE',$13,$14,$14)`,
+            [
+              createdSol.id,
+              pi.rut,
+              pi.nombres,
+              pi.apellidos,
+              pi.nombre_completo,
+              pi.cargo,
+              pi.departamento,
+              pi.telefono_oficina,
+              pi.telefono_movil,
+              pi.correo_alternativo,
+              pi.correo_sugerido,
+              pi.licencia_solicitada,
+              pi.observacion,
+              nowIso
+            ]
+          );
+        }
+        await client.query('COMMIT');
+      } catch (txErr) {
+        await client.query('ROLLBACK');
+        throw txErr;
+      } finally {
+        client.release();
+      }
+    } else {
+      const store = readLocalStore();
+      if (!Array.isArray(store.solicitudes_cuentas_salud)) store.solicitudes_cuentas_salud = [];
+      if (!Array.isArray(store.solicitudes_cuentas_items)) store.solicitudes_cuentas_items = [];
+      const nextSolId = store.solicitudes_cuentas_salud.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1;
+      let nextItemId = store.solicitudes_cuentas_items.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1;
+      const codigo = `SOL-SALUD-${year}-${String(nextSolId).padStart(4, '0')}`;
+      createdSol = {
+        id: nextSolId,
+        codigo_solicitud: codigo,
+        establecimiento_id: estObj.id,
+        establecimiento_nombre: estObj.nombre,
+        solicitante_id: req.user.id,
+        solicitante_username: req.user.username,
+        solicitante_nombre: req.user.nombre_completo,
+        solicitante_email: req.user.email || '',
+        estado: 'PENDIENTE_APROBACION',
+        observacion_solicitante: String(observacion_solicitante || '').trim(),
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      store.solicitudes_cuentas_salud.unshift(createdSol);
+      for (const pi of preparedItems) {
+        store.solicitudes_cuentas_items.push({
+          id: nextItemId++,
+          solicitud_id: createdSol.id,
+          ...pi,
+          licencia_aprobada: pi.licencia_solicitada,
+          estado_item: 'PENDIENTE',
+          created_at: nowIso,
+          updated_at: nowIso
+        });
+      }
+      writeLocalStore(store);
+    }
+
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    await registrarAuditoria(
+      req.user.username,
+      'CREAR_SOLICITUD_SALUD',
+      ip,
+      true,
+      `Solicitud ${createdSol.codigo_solicitud} (${estObj.nombre}) con ${preparedItems.length} cuenta(s)`
+    );
+
+    res.status(201).json({
+      status: 'ok',
+      solicitud: createdSol,
+      message: `Solicitud ${createdSol.codigo_solicitud} enviada a Dirección de Salud (${preparedItems.length} cuenta(s)).`
+    });
+  } catch (err) {
+    console.error('[POST SOLICITUD SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error al guardar la solicitud de cuentas.' });
+  }
+});
+
+app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => {
+  try {
+    if (!canApproveSolicitudSalud(req.user)) {
+      return res.status(403).json({ error: 'Solo Dirección de Salud o Administración TI puede aprobar o rechazar solicitudes.' });
+    }
+    const solId = Number(req.params.id);
+    const { accion, observacion_aprobacion, items_revision } = req.body;
+    if (!['APROBAR', 'RECHAZAR'].includes(String(accion || '').toUpperCase())) {
+      return res.status(400).json({ error: 'La acción debe ser APROBAR o RECHAZAR.' });
+    }
+    const accionUpper = String(accion).toUpperCase();
+    const nuevoEstado = accionUpper === 'APROBAR' ? 'APROBADA_SALUD' : 'RECHAZADA';
+    const nowIso = new Date().toISOString();
+    const pool = getPool();
+
+    const revMap = new Map();
+    if (Array.isArray(items_revision)) {
+      for (const ir of items_revision) {
+        revMap.set(Number(ir.id), ir);
+      }
+    }
+
+    if (isPgAvailable() && pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const check = await client.query('SELECT * FROM solicitudes_cuentas_salud WHERE id = $1', [solId]);
+        if (check.rowCount === 0) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'Solicitud no encontrada.' });
+        }
+        if (check.rows[0].estado === 'COMPLETADA') {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'Esta solicitud ya fue completada por TI y no puede modificarse.' });
+        }
+
+        await client.query(
+          `UPDATE solicitudes_cuentas_salud
+           SET estado = $1, aprobador_id = $2, aprobador_nombre = $3, fecha_aprobacion = $4, observacion_aprobacion = $5, updated_at = $4
+           WHERE id = $6`,
+          [nuevoEstado, req.user.id, req.user.nombre_completo, nowIso, String(observacion_aprobacion || '').trim(), solId]
+        );
+
+        const itsRes = await client.query('SELECT * FROM solicitudes_cuentas_items WHERE solicitud_id = $1', [solId]);
+        for (const it of itsRes.rows) {
+          const rev = revMap.get(it.id);
+          const itemEstado =
+            accionUpper === 'RECHAZAR'
+              ? 'RECHAZADO'
+              : rev && rev.estado_item === 'RECHAZADO'
+              ? 'RECHAZADO'
+              : 'APROBADO';
+          const licApr = rev && rev.licencia_aprobada ? normalizeLicenciaSalud(rev.licencia_aprobada) : it.licencia_aprobada || it.licencia_solicitada;
+          const correoFinal = rev && rev.correo_sugerido ? String(rev.correo_sugerido).trim().toLowerCase() : it.correo_sugerido;
+
+          await client.query(
+            `UPDATE solicitudes_cuentas_items
+             SET estado_item = $1, licencia_aprobada = $2, correo_sugerido = $3, updated_at = $4
+             WHERE id = $5`,
+            [itemEstado, licApr, correoFinal, nowIso, it.id]
+          );
+        }
+        await client.query('COMMIT');
+      } catch (txErr) {
+        await client.query('ROLLBACK');
+        throw txErr;
+      } finally {
+        client.release();
+      }
+    } else {
+      const store = readLocalStore();
+      const sol = (store.solicitudes_cuentas_salud || []).find(s => s.id === solId);
+      if (!sol) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      sol.estado = nuevoEstado;
+      sol.aprobador_id = req.user.id;
+      sol.aprobador_nombre = req.user.nombre_completo;
+      sol.fecha_aprobacion = nowIso;
+      sol.observacion_aprobacion = String(observacion_aprobacion || '').trim();
+      sol.updated_at = nowIso;
+      for (const it of (store.solicitudes_cuentas_items || []).filter(i => i.solicitud_id === solId)) {
+        const rev = revMap.get(it.id);
+        it.estado_item =
+          accionUpper === 'RECHAZAR'
+            ? 'RECHAZADO'
+            : rev && rev.estado_item === 'RECHAZADO'
+            ? 'RECHAZADO'
+            : 'APROBADO';
+        if (rev && rev.licencia_aprobada) it.licencia_aprobada = normalizeLicenciaSalud(rev.licencia_aprobada);
+        if (rev && rev.correo_sugerido) it.correo_sugerido = String(rev.correo_sugerido).trim().toLowerCase();
+        it.updated_at = nowIso;
+      }
+      writeLocalStore(store);
+    }
+
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    await registrarAuditoria(
+      req.user.username,
+      'REVISAR_SOLICITUD_SALUD',
+      ip,
+      true,
+      `Solicitud #${solId} marcada como ${nuevoEstado}`
+    );
+
+    res.json({
+      status: 'ok',
+      estado: nuevoEstado,
+      message:
+        accionUpper === 'APROBAR'
+          ? 'Solicitud aprobada por Dirección de Salud y derivada a TI para descarga CSV e importación en Microsoft 365.'
+          : 'Solicitud rechazada y notificada en bandeja.'
+    });
+  } catch (err) {
+    console.error('[REVISAR SOLICITUD SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error al procesar la revisión de la solicitud.' });
+  }
+});
+
+app.get('/api/solicitudes-salud/:id/export-m365-csv', requireAuth, requireSystemAdmin, async (req, res) => {
+  try {
+    const solId = Number(req.params.id);
+    const licenciaFiltro = String(req.query.licencia || 'TODAS').toUpperCase();
+    const pool = getPool();
+
+    let sol = null;
+    let items = [];
+    if (isPgAvailable() && pool) {
+      const solRes = await pool.query('SELECT * FROM solicitudes_cuentas_salud WHERE id = $1', [solId]);
+      if (solRes.rowCount === 0) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      sol = solRes.rows[0];
+      const itRes = await pool.query('SELECT * FROM solicitudes_cuentas_items WHERE solicitud_id = $1 ORDER BY id ASC', [solId]);
+      items = itRes.rows;
+    } else {
+      const store = readLocalStore();
+      sol = (store.solicitudes_cuentas_salud || []).find(s => s.id === solId);
+      if (!sol) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      items = (store.solicitudes_cuentas_items || []).filter(i => i.solicitud_id === solId);
+    }
+
+    if (sol.estado !== 'APROBADA_SALUD' && sol.estado !== 'COMPLETADA') {
+      return res.status(400).json({ error: 'Solo se puede exportar el CSV oficial de solicitudes aprobadas por Dirección de Salud.' });
+    }
+
+    let filtrados = items.filter(i => i.estado_item === 'APROBADO' || i.estado_item === 'CREADO_M365');
+    if (licenciaFiltro !== 'TODAS') {
+      filtrados = filtrados.filter(i => (i.licencia_aprobada || i.licencia_solicitada) === licenciaFiltro);
+    }
+    if (!filtrados.length) {
+      return res.status(400).json({ error: 'No hay cuentas aprobadas para la licencia seleccionada.' });
+    }
+
+    // Formato EXACTO oficial de Microsoft 365 Admin Center (Import_User_Sample.csv — 16 columnas)
+    const header =
+      'Nombre de usuario,Nombre,Apellido,Nombre para mostrar,Puesto,Departamento,Número del trabajo,Teléfono de la oficina,Teléfono móvil,Fax,Dirección de correo electrónico alternativa,Dirección,Ciudad,Estado o provincia,Código postal,País o región';
+    const lines = [header];
+
+    for (const it of filtrados) {
+      lines.push(
+        [
+          csvEscapeField(it.correo_sugerido),
+          csvEscapeField(it.nombres),
+          csvEscapeField(it.apellidos),
+          csvEscapeField(it.nombre_completo),
+          csvEscapeField(it.cargo || ''),
+          csvEscapeField(it.departamento || normalizeSaludTitle(sol.establecimiento_nombre)),
+          csvEscapeField(it.departamento || normalizeSaludTitle(sol.establecimiento_nombre)),
+          csvEscapeField(it.telefono_oficina || ''),
+          csvEscapeField(it.telefono_movil || ''),
+          csvEscapeField(''),
+          csvEscapeField(it.correo_alternativo || ''),
+          csvEscapeField(''),
+          csvEscapeField('ANTOFAGASTA'),
+          csvEscapeField('ANTOFAGASTA'),
+          csvEscapeField('1240000'),
+          csvEscapeField('CHILE')
+        ].join(',')
+      );
+    }
+
+    const suffix = licenciaFiltro === 'TODAS' ? 'TODAS' : licenciaFiltro.replace('O365_', '').replace('M365_', '');
+    const fileName = `Import_M365_${sol.codigo_solicitud}_${suffix}.csv`;
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.send('\uFEFF' + lines.join('\r\n') + '\r\n');
+  } catch (err) {
+    console.error('[EXPORT M365 CSV ERROR]:', err);
+    res.status(500).json({ error: 'Error exportando el CSV oficial para Microsoft 365.' });
+  }
+});
+
+app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAdmin, async (req, res) => {
+  try {
+    const solId = Number(req.params.id);
+    const { observacion_ti } = req.body;
+    const nowIso = new Date().toISOString();
+    const pool = getPool();
+
+    if (isPgAvailable() && pool) {
+      const check = await pool.query('SELECT * FROM solicitudes_cuentas_salud WHERE id = $1', [solId]);
+      if (check.rowCount === 0) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      if (check.rows[0].estado !== 'APROBADA_SALUD') {
+        return res.status(400).json({ error: 'Solo las solicitudes aprobadas por Dirección de Salud pueden marcarse como completadas por TI.' });
+      }
+      await pool.query(
+        `UPDATE solicitudes_cuentas_salud
+         SET estado = 'COMPLETADA', ejecutor_ti_id = $1, ejecutor_ti_nombre = $2, fecha_ejecucion_ti = $3, observacion_ti = $4, updated_at = $3
+         WHERE id = $5`,
+        [req.user.id, req.user.nombre_completo, nowIso, String(observacion_ti || 'Importación completada en Centro de Administración Microsoft 365').trim(), solId]
+      );
+      await pool.query(
+        `UPDATE solicitudes_cuentas_items
+         SET estado_item = 'CREADO_M365', updated_at = $1
+         WHERE solicitud_id = $2 AND estado_item = 'APROBADO'`,
+        [nowIso, solId]
+      );
+    } else {
+      const store = readLocalStore();
+      const sol = (store.solicitudes_cuentas_salud || []).find(s => s.id === solId);
+      if (!sol) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      sol.estado = 'COMPLETADA';
+      sol.ejecutor_ti_id = req.user.id;
+      sol.ejecutor_ti_nombre = req.user.nombre_completo;
+      sol.fecha_ejecucion_ti = nowIso;
+      sol.observacion_ti = String(observacion_ti || '').trim();
+      sol.updated_at = nowIso;
+      for (const it of (store.solicitudes_cuentas_items || []).filter(i => i.solicitud_id === solId && i.estado_item === 'APROBADO')) {
+        it.estado_item = 'CREADO_M365';
+        it.updated_at = nowIso;
+      }
+      writeLocalStore(store);
+    }
+
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    await registrarAuditoria(
+      req.user.username,
+      'COMPLETAR_SOLICITUD_SALUD_TI',
+      ip,
+      true,
+      `Solicitud #${solId} completada por TI (CSV importado en M365)`
+    );
+
+    res.json({
+      status: 'ok',
+      message: 'Solicitud marcada como COMPLETADA. Las nuevas cuentas aparecerán automáticamente en la próxima sincronización con Microsoft 365.'
+    });
+  } catch (err) {
+    console.error('[COMPLETAR SOLICITUD SALUD TI ERROR]:', err);
+    res.status(500).json({ error: 'Error al marcar la solicitud como completada.' });
   }
 });
 

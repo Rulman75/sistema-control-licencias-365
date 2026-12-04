@@ -30,8 +30,9 @@ export interface UserSession {
   nombre_completo: string;
   email: string;
   cargo?: string;
-  rol_acceso: 'ADMIN_SISTEMA' | 'GESTOR' | 'VISUALIZADOR';
+  rol_acceso: 'ADMIN_SISTEMA' | 'GESTOR' | 'VISUALIZADOR' | 'SOLICITANTE_SALUD' | 'APROBADOR_SALUD';
   ambito: 'GLOBAL' | 'ADMINISTRACION' | 'EDUCACION' | 'SALUD';
+  establecimiento_id?: number | null;
   debe_cambiar_clave: boolean;
 }
 
