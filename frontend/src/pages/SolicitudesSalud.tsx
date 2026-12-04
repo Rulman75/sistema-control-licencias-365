@@ -60,6 +60,7 @@ export default function SolicitudesSalud() {
 
   const [solicitudes, setSolicitudes] = useState<any[]>([]);
   const [establecimientosSalud, setEstablecimientosSalud] = useState<any[]>([]);
+  const [establecimientoAsignado, setEstablecimientoAsignado] = useState<any | null>(null);
   const [disponibilidadSalud, setDisponibilidadSalud] = useState<any | null>(null);
   const [permisos, setPermisos] = useState({
     puede_crear: false,
@@ -99,11 +100,14 @@ export default function SolicitudesSalud() {
       const res = await api.get('/solicitudes-salud');
       setSolicitudes(res.data.solicitudes || []);
       setEstablecimientosSalud(res.data.establecimientos_salud || []);
-      if (res.data.disponibilidad_salud) setDisponibilidadSalud(res.data.disponibilidad_salud);
-      if (res.data.permisos) setPermisos(res.data.permisos);
-      if (user?.establecimiento_id && !estSeleccionado) {
+      if (res.data.establecimiento_asignado) {
+        setEstablecimientoAsignado(res.data.establecimiento_asignado);
+        setEstSeleccionado(String(res.data.establecimiento_asignado.id));
+      } else if (user?.establecimiento_id && !estSeleccionado) {
         setEstSeleccionado(String(user.establecimiento_id));
       }
+      if (res.data.disponibilidad_salud) setDisponibilidadSalud(res.data.disponibilidad_salud);
+      if (res.data.permisos) setPermisos(res.data.permisos);
     } catch (err: any) {
       showToast('err', err.response?.data?.error || 'Error cargando solicitudes de Salud.');
     } finally {
@@ -722,20 +726,34 @@ export default function SolicitudesSalud() {
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Establecimiento / Unidad de Salud *
                 </label>
-                <select
-                  required
-                  disabled={user?.rol_acceso === 'SOLICITANTE_SALUD' && Boolean(user?.establecimiento_id)}
-                  value={estSeleccionado}
-                  onChange={(e) => setEstSeleccionado(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-800 disabled:bg-slate-100"
-                >
-                  <option value="">-- Seleccione CESFAM / Unidad de Salud --</option>
-                  {establecimientosSalud.map((est) => (
-                    <option key={est.id} value={est.id}>
-                      [{est.codigo_unidad}] {est.nombre}
-                    </option>
-                  ))}
-                </select>
+                {user?.rol_acceso === 'SOLICITANTE_SALUD' ? (
+                  <div className="w-full rounded-xl border border-teal-300 bg-teal-50/70 px-3.5 py-2.5 text-xs font-extrabold text-teal-950 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <Building2 className="w-4 h-4 text-teal-700 shrink-0" />
+                      {establecimientoAsignado
+                        ? `[${establecimientoAsignado.codigo_unidad}] ${establecimientoAsignado.nombre}`
+                        : establecimientosSalud.find((e) => String(e.id) === String(estSeleccionado))?.nombre ||
+                          'Establecimiento asignado a tu cuenta'}
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-200/80 text-teal-900">
+                      Fijo
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    required
+                    value={estSeleccionado}
+                    onChange={(e) => setEstSeleccionado(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-800"
+                  >
+                    <option value="">-- Seleccione CESFAM / Unidad de Salud --</option>
+                    {establecimientosSalud.map((est) => (
+                      <option key={est.id} value={est.id}>
+                        [{est.codigo_unidad}] {est.nombre}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">

@@ -3064,9 +3064,16 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
       }
     };
 
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const userEstId = dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || null;
+    const establecimientoAsignado = userEstId
+      ? establecimientosSalud.find(e => Number(e.id) === Number(userEstId)) || null
+      : null;
+
     res.json({
       solicitudes: enriched,
       establecimientos_salud: establecimientosSalud,
+      establecimiento_asignado: establecimientoAsignado,
       disponibilidad_salud: disponibilidadSalud,
       permisos: {
         puede_crear: canCreateSolicitudSalud(req.user),
@@ -3242,9 +3249,11 @@ app.post('/api/solicitudes-salud', requireAuth, async (req, res) => {
     }
 
     const state = await getFullState();
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const lockedEstId = dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || null;
     const estId =
-      req.user.rol_acceso === 'SOLICITANTE_SALUD' && req.user.establecimiento_id
-        ? Number(req.user.establecimiento_id)
+      req.user.rol_acceso === 'SOLICITANTE_SALUD'
+        ? Number(lockedEstId || 0)
         : Number(establecimiento_id || 0);
 
     const estObj = (state.establecimientos || []).find(e => Number(e.id) === estId && e.sector === 'SALUD');
