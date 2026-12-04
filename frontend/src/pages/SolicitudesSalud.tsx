@@ -61,6 +61,7 @@ export default function SolicitudesSalud() {
   const [solicitudes, setSolicitudes] = useState<any[]>([]);
   const [establecimientosSalud, setEstablecimientosSalud] = useState<any[]>([]);
   const [establecimientoAsignado, setEstablecimientoAsignado] = useState<any | null>(null);
+  const [resumenEstablecimiento, setResumenEstablecimiento] = useState<any | null>(null);
   const [disponibilidadSalud, setDisponibilidadSalud] = useState<any | null>(null);
   const [permisos, setPermisos] = useState({
     puede_crear: false,
@@ -105,6 +106,9 @@ export default function SolicitudesSalud() {
         setEstSeleccionado(String(res.data.establecimiento_asignado.id));
       } else if (user?.establecimiento_id && !estSeleccionado) {
         setEstSeleccionado(String(user.establecimiento_id));
+      }
+      if (res.data.resumen_establecimiento) {
+        setResumenEstablecimiento(res.data.resumen_establecimiento);
       }
       if (res.data.disponibilidad_salud) setDisponibilidadSalud(res.data.disponibilidad_salud);
       if (res.data.permisos) setPermisos(res.data.permisos);
@@ -518,6 +522,84 @@ export default function SolicitudesSalud() {
         </div>
       )}
 
+      {/* Mini-Dashboard del Establecimiento (visible para Directores de Establecimientos de Salud) */}
+      {resumenEstablecimiento && (
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-teal-200 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-teal-700">
+                Resumen Actual de tu Establecimiento en Microsoft 365
+              </span>
+              <h2 className="text-base font-extrabold text-[#016098]">
+                [{resumenEstablecimiento.codigo_unidad}] {resumenEstablecimiento.nombre}
+              </h2>
+            </div>
+            {resumenEstablecimiento.cuentas_bloqueadas > 0 && (
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
+                {resumenEstablecimiento.cuentas_bloqueadas} cuenta(s) bloqueada(s)
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-[10px] font-bold uppercase text-slate-500">Cuentas Activas</div>
+              <div className="text-2xl font-black text-slate-800 mt-0.5">
+                {resumenEstablecimiento.cuentas_activas.toLocaleString('es-CL')}
+              </div>
+              <div className="text-[10px] text-slate-500">Total registradas: {resumenEstablecimiento.total_cuentas}</div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200">
+              <div className="text-[10px] font-bold uppercase text-[#016098]">Office 365 E3</div>
+              <div className="text-2xl font-black text-[#016098] mt-0.5">
+                {resumenEstablecimiento.licencias_e3.toLocaleString('es-CL')}
+              </div>
+              <div className="text-[10px] text-blue-700">Escritorio + Web + Teams</div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200">
+              <div className="text-[10px] font-bold uppercase text-teal-800">E1 + Business Basic</div>
+              <div className="text-2xl font-black text-teal-800 mt-0.5">
+                {resumenEstablecimiento.licencias_e1_unificadas.toLocaleString('es-CL')}
+              </div>
+              <div className="text-[10px] text-teal-700">
+                E1: {resumenEstablecimiento.licencias_e1} · Basic: {resumenEstablecimiento.licencias_basic}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
+              <div className="text-[10px] font-bold uppercase text-amber-800">Sin Licencia Activa</div>
+              <div className="text-2xl font-black text-amber-900 mt-0.5">
+                {resumenEstablecimiento.sin_licencia.toLocaleString('es-CL')}
+              </div>
+              <div className="text-[10px] text-amber-700">Cuentas activas sin plan</div>
+            </div>
+          </div>
+
+          {resumenEstablecimiento.top_cargos && resumenEstablecimiento.top_cargos.length > 0 && (
+            <div className="pt-2 border-t border-slate-100">
+              <div className="text-[10px] font-bold uppercase text-slate-500 mb-2">
+                Principales Cargos Activos en el Establecimiento
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {resumenEstablecimiento.top_cargos.map((c: any) => (
+                  <span
+                    key={c.cargo}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200"
+                  >
+                    <span>{c.cargo}</span>
+                    <strong className="px-1.5 py-0.2 rounded-full bg-[#016098] text-white text-[10px]">
+                      {c.cantidad}
+                    </strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Tarjetas Resumen Rápido */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <button
@@ -809,6 +891,16 @@ export default function SolicitudesSalud() {
             </div>
           </div>
 
+          {/* Aviso Obligatorio: Dos nombres y dos apellidos + Solo cuentas personales */}
+          <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <strong>Importante antes de ingresar la solicitud:</strong> Debe ingresar los{' '}
+              <strong>dos nombres y los dos apellidos completos</strong> de cada funcionario (ej: <em>JUAN CARLOS</em> /{' '}
+              <em>PEREZ SOTO</em>). Este módulo es exclusivo para <strong>cuentas personales</strong> — no se admiten correos de programas.
+            </div>
+          </div>
+
           {/* Bloque B: Grilla editable de funcionarios */}
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
             <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -830,11 +922,9 @@ export default function SolicitudesSalud() {
                 <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
                   <tr>
                     <th className="py-2.5 px-3">#</th>
-                    <th className="py-2.5 px-3">Nombres *</th>
-                    <th className="py-2.5 px-3">Apellidos *</th>
-                    <th className="py-2.5 px-3">RUT</th>
+                    <th className="py-2.5 px-3">Dos Nombres *</th>
+                    <th className="py-2.5 px-3">Dos Apellidos *</th>
                     <th className="py-2.5 px-3">Cargo / Puesto</th>
-                    <th className="py-2.5 px-3">Correo Sugerido (@cmds-salud.cl)</th>
                     <th className="py-2.5 px-3">Observación</th>
                     <th className="py-2.5 px-3 text-center">Quitar</th>
                   </tr>
@@ -850,7 +940,7 @@ export default function SolicitudesSalud() {
                           value={row.nombres}
                           onChange={(e) => updateDraftRow(idx, 'nombres', e.target.value)}
                           placeholder="JUAN CARLOS"
-                          className="w-36 rounded-lg border border-slate-300 px-2 py-1.5 text-xs uppercase"
+                          className="w-full min-w-[160px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs uppercase"
                         />
                       </td>
                       <td className="py-2 px-2">
@@ -860,16 +950,7 @@ export default function SolicitudesSalud() {
                           value={row.apellidos}
                           onChange={(e) => updateDraftRow(idx, 'apellidos', e.target.value)}
                           placeholder="PEREZ SOTO"
-                          className="w-36 rounded-lg border border-slate-300 px-2 py-1.5 text-xs uppercase"
-                        />
-                      </td>
-                      <td className="py-2 px-2">
-                        <input
-                          type="text"
-                          value={row.rut}
-                          onChange={(e) => updateDraftRow(idx, 'rut', e.target.value)}
-                          placeholder="16.543.210-K"
-                          className="w-28 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono"
+                          className="w-full min-w-[160px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs uppercase"
                         />
                       </td>
                       <td className="py-2 px-2">
@@ -878,16 +959,7 @@ export default function SolicitudesSalud() {
                           value={row.cargo}
                           onChange={(e) => updateDraftRow(idx, 'cargo', e.target.value)}
                           placeholder="Cirujano Dentista / TENS"
-                          className="w-40 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
-                        />
-                      </td>
-                      <td className="py-2 px-2">
-                        <input
-                          type="text"
-                          value={row.correo_sugerido}
-                          onChange={(e) => updateDraftRow(idx, 'correo_sugerido', e.target.value)}
-                          placeholder="(automático)"
-                          className="w-48 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono text-slate-700"
+                          className="w-full min-w-[170px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                         />
                       </td>
                       <td className="py-2 px-2">
@@ -896,7 +968,7 @@ export default function SolicitudesSalud() {
                           value={row.observacion}
                           onChange={(e) => updateDraftRow(idx, 'observacion', e.target.value)}
                           placeholder="Opcional"
-                          className="w-32 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                          className="w-full min-w-[160px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                         />
                       </td>
                       <td className="py-2 px-2 text-center">
@@ -917,7 +989,7 @@ export default function SolicitudesSalud() {
 
             <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
               <span className="text-[11px] text-slate-500">
-                Si dejas el correo vacío, el sistema lo genera automáticamente sin colisiones (<code>nombre.apellido@cmds-salud.cl</code>).
+                El correo institucional <code>@cmds-salud.cl</code> se genera automáticamente sin duplicados al enviar la solicitud.
               </span>
               <button
                 type="submit"

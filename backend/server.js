@@ -623,14 +623,14 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
       };
     });
 
-    // Ranking de Establecimientos con más licencias activas y usuarios registrados (O(N) indexado)
+    // Ranking de Establecimientos con más licencias activas y desglose por tipo de licencia (O(N) indexado)
     const userByIdMap = new Map(usuarios_m365.map(u => [u.id, u]));
     const estByIdMap = new Map(establecimientos.map(e => [e.id, e]));
+    const cupoByIdDash = new Map(cupos_licencia.map(c => [c.id, c]));
+    const tipoByIdDash = new Map(tipos_licencia.map(t => [t.id, t]));
     const conteoPorEstablecimiento = {};
 
-    for (const u of usuarios_m365) {
-      if (u.estado_cuenta !== 'ACTIVO') continue;
-      const est = estByIdMap.get(u.establecimiento_id);
+    const ensureEstBucket = (est) => {
       const key = est ? est.id : 0;
       if (!conteoPorEstablecimiento[key]) {
         conteoPorEstablecimiento[key] = {
@@ -640,31 +640,37 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
           sector: est ? est.sector : 'OTRO',
           dominio_sugerido: est ? est.dominio_sugerido : '',
           licencias_activas: 0,
+          por_licencia: {
+            O365_E3: 0,
+            O365_E1: 0,
+            M365_BUS_BASIC: 0,
+            O365_A3_FACULTY: 0,
+            O365_A3_STUDENT: 0
+          },
           usuarios_activos: new Set()
         };
       }
-      conteoPorEstablecimiento[key].usuarios_activos.add(u.id);
+      return conteoPorEstablecimiento[key];
+    };
+
+    for (const u of usuarios_m365) {
+      if (u.estado_cuenta !== 'ACTIVO') continue;
+      const bucket = ensureEstBucket(estByIdMap.get(u.establecimiento_id));
+      bucket.usuarios_activos.add(u.id);
     }
 
     for (const a of asignaciones_licencia) {
       if (a.estado !== 'ACTIVA') continue;
       const u = userByIdMap.get(a.usuario_id);
       if (!u) continue;
-      const est = estByIdMap.get(u.establecimiento_id);
-      const key = est ? est.id : 0;
-      if (!conteoPorEstablecimiento[key]) {
-        conteoPorEstablecimiento[key] = {
-          id: key,
-          codigo_unidad: est ? est.codigo_unidad : 0,
-          nombre: est ? est.nombre : 'SIN ESTABLECIMIENTO ASIGNADO',
-          sector: est ? est.sector : 'OTRO',
-          dominio_sugerido: est ? est.dominio_sugerido : '',
-          licencias_activas: 0,
-          usuarios_activos: new Set()
-        };
+      const bucket = ensureEstBucket(estByIdMap.get(u.establecimiento_id));
+      bucket.licencias_activas += 1;
+      bucket.usuarios_activos.add(u.id);
+      const cupo = cupoByIdDash.get(a.cupo_licencia_id);
+      const tipo = cupo ? tipoByIdDash.get(cupo.tipo_licencia_id) : null;
+      if (tipo && bucket.por_licencia[tipo.codigo_sku] !== undefined) {
+        bucket.por_licencia[tipo.codigo_sku] += 1;
       }
-      conteoPorEstablecimiento[key].licencias_activas += 1;
-      conteoPorEstablecimiento[key].usuarios_activos.add(u.id);
     }
 
     const rankingEstablecimientos = Object.values(conteoPorEstablecimiento)
@@ -3039,11 +3045,12 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
         activeByCupo.set(a.cupo_licencia_id, (activeByCupo.get(a.cupo_licencia_id) || 0) + 1);
       }
     }
-    const getPoolStats = (skuCode) => {
+    const getPoolStats = (skuCodes) => {
+      const codes = Array.isArray(skuCodes) ? skuCodes : [skuCodes];
       const cupo = (state.cupos_licencia || []).find(c => {
         const t = tipoById.get(c.tipo_licencia_id);
         const matchDom = domSalud ? c.dominio_id === domSalud.id : true;
-        return matchDom && t && t.codigo_sku === skuCode;
+        return matchDom && t && codes.includes(t.codigo_sku);
       });
       if (!cupo) return { total: 0, asignadas: 0, disponibles: 0 };
       const total = Number(cupo.total_licencias || 0);
@@ -3052,7 +3059,7 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
     };
     const e3Stats = getPoolStats('O365_E3');
     const e1Stats = getPoolStats('O365_E1');
-    const basicStats = getPoolStats('M365_BUSINESS_BASIC');
+    const basicStats = getPoolStats(['M365_BUS_BASIC', 'M365_BUSINESS_BASIC']);
     const disponibilidadSalud = {
       e3: e3Stats,
       e1_unificada: {
@@ -3070,10 +3077,76 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
       ? establecimientosSalud.find(e => Number(e.id) === Number(userEstId)) || null
       : null;
 
+    // Mini-Dashboard del Establecimiento asignado (cuentas, licencias por tipo y top cargos)
+    let resumenEstablecimiento = null;
+    if (establecimientoAsignado) {
+      const cupoByIdMap = new Map((state.cupos_licencia || []).map(c => [c.id, c]));
+      const activeAsigsByUser = new Map();
+      for (const a of state.asignaciones_licencia || []) {
+        if (a.estado !== 'ACTIVA') continue;
+        if (!activeAsigsByUser.has(a.usuario_id)) activeAsigsByUser.set(a.usuario_id, []);
+        activeAsigsByUser.get(a.usuario_id).push(a);
+      }
+
+      const estUsers = (state.usuarios_m365 || []).filter(
+        u => Number(u.establecimiento_id) === Number(establecimientoAsignado.id)
+      );
+      let activos = 0;
+      let bloqueados = 0;
+      let licE3 = 0;
+      let licE1 = 0;
+      let licBasic = 0;
+      let sinLicencia = 0;
+      const cargosCount = {};
+
+      for (const u of estUsers) {
+        if (u.cuenta_bloqueada) bloqueados++;
+        if (u.estado_cuenta === 'ACTIVO') activos++;
+        const asigs = activeAsigsByUser.get(u.id) || [];
+        if (asigs.length === 0) {
+          if (u.estado_cuenta === 'ACTIVO') sinLicencia++;
+        } else {
+          for (const a of asigs) {
+            const cupo = cupoByIdMap.get(a.cupo_licencia_id);
+            const tipo = cupo ? tipoById.get(cupo.tipo_licencia_id) : null;
+            const sku = tipo ? tipo.codigo_sku : '';
+            if (sku === 'O365_E3') licE3++;
+            else if (sku === 'O365_E1') licE1++;
+            else if (sku === 'M365_BUS_BASIC' || sku === 'M365_BUSINESS_BASIC') licBasic++;
+          }
+        }
+        if (u.estado_cuenta === 'ACTIVO') {
+          const cargoLim = String(u.cargo || 'Sin cargo especificado').trim() || 'Sin cargo especificado';
+          cargosCount[cargoLim] = (cargosCount[cargoLim] || 0) + 1;
+        }
+      }
+
+      const topCargos = Object.entries(cargosCount)
+        .map(([cargo, cantidad]) => ({ cargo, cantidad }))
+        .sort((a, b) => b.cantidad - a.cantidad)
+        .slice(0, 6);
+
+      resumenEstablecimiento = {
+        establecimiento_id: establecimientoAsignado.id,
+        codigo_unidad: establecimientoAsignado.codigo_unidad,
+        nombre: establecimientoAsignado.nombre,
+        total_cuentas: estUsers.length,
+        cuentas_activas: activos,
+        cuentas_bloqueadas: bloqueados,
+        licencias_e3: licE3,
+        licencias_e1_unificadas: licE1 + licBasic,
+        licencias_e1: licE1,
+        licencias_basic: licBasic,
+        sin_licencia: sinLicencia,
+        top_cargos: topCargos
+      };
+    }
+
     res.json({
       solicitudes: enriched,
       establecimientos_salud: establecimientosSalud,
       establecimiento_asignado: establecimientoAsignado,
+      resumen_establecimiento: resumenEstablecimiento,
       disponibilidad_salud: disponibilidadSalud,
       permisos: {
         puede_crear: canCreateSolicitudSalud(req.user),
@@ -3093,37 +3166,31 @@ app.get('/api/solicitudes-salud/plantilla-excel', requireAuth, (req, res) => {
       {
         Nombres: 'JUAN CARLOS',
         Apellidos: 'PEREZ SOTO',
-        RUT: '16.543.210-K',
         Cargo: 'Cirujano Dentista',
-        Telefono_Oficina: '',
-        Telefono_Movil: '+56912345678',
-        Correo_Alternativo: '',
         Observacion: 'Nuevo ingreso dotación clínica'
       },
       {
         Nombres: 'MARIA IGNACIA',
         Apellidos: 'GONZALEZ RUIZ',
-        RUT: '18.765.432-1',
         Cargo: 'Auxiliar de Servicio',
-        Telefono_Oficina: '',
-        Telefono_Movil: '',
-        Correo_Alternativo: '',
         Observacion: 'Reemplazo turno CESFAM'
       }
     ];
+    const instrucciones = [
+      { Instrucciones_Importantes: '1. INGRESE LOS DOS NOMBRES Y LOS DOS APELLIDOS COMPLETOS DE CADA FUNCIONARIO.' },
+      { Instrucciones_Importantes: '2. Este formulario es EXCLUSIVO para cuentas personales de funcionarios (NO se admiten correos de programas).' },
+      { Instrucciones_Importantes: '3. Complete únicamente las columnas: Nombres, Apellidos, Cargo y Observacion en la hoja SOLICITUD_CUENTAS_SALUD.' },
+      { Instrucciones_Importantes: '4. El correo @cmds-salud.cl y el tipo de licencia serán asignados automáticamente por el sistema y TI.' }
+    ];
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(ejemplo);
-    ws['!cols'] = [
-      { wch: 24 },
-      { wch: 24 },
-      { wch: 16 },
-      { wch: 26 },
-      { wch: 18 },
-      { wch: 18 },
-      { wch: 26 },
-      { wch: 32 }
-    ];
+    ws['!cols'] = [{ wch: 26 }, { wch: 26 }, { wch: 28 }, { wch: 36 }];
     XLSX.utils.book_append_sheet(wb, ws, 'SOLICITUD_CUENTAS_SALUD');
+
+    const wsInst = XLSX.utils.json_to_sheet(instrucciones);
+    wsInst['!cols'] = [{ wch: 95 }];
+    XLSX.utils.book_append_sheet(wb, wsInst, 'INSTRUCCIONES');
+
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
     res.setHeader('Content-Disposition', 'attachment; filename="Plantilla_Solicitud_Cuentas_Salud_CMDS.xlsx"');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

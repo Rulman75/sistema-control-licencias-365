@@ -32,6 +32,8 @@ export default function Dashboard() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [filtroDominio, setFiltroDominio] = useState<string>('TODOS');
+  const [filtroSectorEst, setFiltroSectorEst] = useState<string>('TODOS');
+  const [buscarEst, setBuscarEst] = useState<string>('');
   const [incluirEstudiantesGrafico, setIncluirEstudiantesGrafico] = useState(false);
   const [syncingM365, setSyncingM365] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -722,42 +724,133 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Sección Inferior: Establecimientos con Mayor Uso + Últimos Movimientos (Altas y Bajas) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Establecimientos */}
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-800">
-                Licencias Activas por Establecimiento / Unidad CMDS
-              </h3>
-              <p className="text-xs text-slate-500">Unidades con cuentas activas registradas</p>
-            </div>
-            <Link to="/usuarios" className="text-xs font-bold text-[#016098] hover:underline no-print">
-              Ver todos &rarr;
-            </Link>
-          </div>
-          <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
-            {(data.rankingEstablecimientos || []).slice(0, 10).map((est: any) => (
-              <div key={est.id} className="px-5 py-3 flex items-center justify-between hover:bg-slate-50">
-                <div>
-                  <div className="text-xs font-bold text-slate-800">
-                    {est.codigo_unidad ? `[#${est.codigo_unidad}] ` : ''}
-                    {est.nombre}
-                  </div>
-                  <div className="text-[11px] text-slate-400">
-                    Sector: {est.sector} · Dominio: @{est.dominio_sugerido}
-                  </div>
-                </div>
-                <div className="text-right">
-                  <span className="px-2.5 py-1 rounded-full bg-blue-50 text-[#016098] font-extrabold text-xs">
-                    {est.licencias_activas.toLocaleString('es-CL')} lic.
-                  </span>
-                </div>
+      {/* Tabla Interactiva Completa: Licencias Asignadas por Establecimiento / Unidad CMDS */}
+      {(() => {
+        const estsFiltrados = (data.rankingEstablecimientos || []).filter((est: any) => {
+          if (filtroSectorEst !== 'TODOS' && est.sector !== filtroSectorEst) return false;
+          if (buscarEst.trim()) {
+            const q = buscarEst.trim().toLowerCase();
+            const matchNom = String(est.nombre || '').toLowerCase().includes(q);
+            const matchCod = String(est.codigo_unidad || '').toLowerCase().includes(q);
+            if (!matchNom && !matchCod) return false;
+          }
+          return true;
+        });
+
+        return (
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-[#016098]">
+                  Licencias Asignadas por Establecimiento / Unidad CMDS ({estsFiltrados.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Desglose real por familia de licencia Microsoft 365 en cada CESFAM, establecimiento educacional y dirección
+                </p>
               </div>
-            ))}
+              <div className="flex flex-wrap items-center gap-2 no-print">
+                <input
+                  type="text"
+                  value={buscarEst}
+                  onChange={(e) => setBuscarEst(e.target.value)}
+                  placeholder="Buscar CESFAM, escuela o código..."
+                  className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs w-56 focus:outline-none focus:ring-2 focus:ring-[#016098]"
+                />
+                {(['TODOS', 'SALUD', 'EDUCACION', 'ADMINISTRACION'] as const).map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setFiltroSectorEst(sec)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                      filtroSectorEst === sec
+                        ? 'bg-[#016098] text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {sec === 'TODOS' ? 'Todos' : sec}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-96 overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-slate-50 z-10 border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                  <tr>
+                    <th className="py-2.5 px-4 font-bold">Establecimiento / Unidad</th>
+                    <th className="py-2.5 px-3 font-bold">Sector</th>
+                    <th className="py-2.5 px-3 font-bold text-right">Cuentas Activas</th>
+                    <th className="py-2.5 px-3 font-bold text-right text-[#016098]">E3</th>
+                    <th className="py-2.5 px-3 font-bold text-right text-teal-700">E1 + Basic</th>
+                    <th className="py-2.5 px-3 font-bold text-right text-indigo-700">A3 Docentes</th>
+                    <th className="py-2.5 px-3 font-bold text-right text-emerald-700">A3 Alumnos</th>
+                    <th className="py-2.5 px-4 font-bold text-right">Total Licencias</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {estsFiltrados.map((est: any) => {
+                    const pl = est.por_licencia || {};
+                    const e1Unif = (pl.O365_E1 || 0) + (pl.M365_BUS_BASIC || 0);
+                    return (
+                      <tr key={est.id} className="hover:bg-slate-50/80">
+                        <td className="py-2.5 px-4 font-bold text-slate-800">
+                          {est.codigo_unidad ? (
+                            <span className="font-mono text-[11px] text-slate-400 mr-1.5">#{est.codigo_unidad}</span>
+                          ) : null}
+                          {est.nombre}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              est.sector === 'SALUD'
+                                ? 'bg-teal-100 text-teal-800'
+                                : est.sector === 'EDUCACION'
+                                ? 'bg-indigo-100 text-indigo-800'
+                                : 'bg-blue-100 text-[#016098]'
+                            }`}
+                          >
+                            {est.sector}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-slate-600">
+                          {(est.usuarios_activos || 0).toLocaleString('es-CL')}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-[#016098]">
+                          {pl.O365_E3 ? pl.O365_E3.toLocaleString('es-CL') : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-teal-700">
+                          {e1Unif ? e1Unif.toLocaleString('es-CL') : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-indigo-700">
+                          {pl.O365_A3_FACULTY ? pl.O365_A3_FACULTY.toLocaleString('es-CL') : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-emerald-700">
+                          {pl.O365_A3_STUDENT ? pl.O365_A3_STUDENT.toLocaleString('es-CL') : '-'}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-[#016098] font-extrabold text-xs">
+                            {(est.licencias_activas || 0).toLocaleString('es-CL')}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {estsFiltrados.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-400">
+                        No se encontraron establecimientos para el filtro ingresado.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
+        );
+      })()}
+
+      {/* Sección Inferior: Últimos Movimientos (Altas y Bajas) */}
+      <div className="grid grid-cols-1 gap-5">
 
         {/* Últimas Altas y Bajas */}
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
