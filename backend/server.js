@@ -3029,9 +3029,45 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
       };
     });
 
+    // Calcular disponibilidad real de licencias del dominio Salud (cmds-salud.cl)
+    // Uniendo Office 365 E1 + Microsoft 365 Business Basic (no Teams) según requerimiento
+    const domSalud = (state.dominios || []).find(d => String(d.dominio || '').toLowerCase() === 'cmds-salud.cl');
+    const tipoById = new Map((state.tipos_licencia || []).map(t => [t.id, t]));
+    const activeByCupo = new Map();
+    for (const a of state.asignaciones_licencia || []) {
+      if (a.estado === 'ACTIVA') {
+        activeByCupo.set(a.cupo_licencia_id, (activeByCupo.get(a.cupo_licencia_id) || 0) + 1);
+      }
+    }
+    const getPoolStats = (skuCode) => {
+      const cupo = (state.cupos_licencia || []).find(c => {
+        const t = tipoById.get(c.tipo_licencia_id);
+        const matchDom = domSalud ? c.dominio_id === domSalud.id : true;
+        return matchDom && t && t.codigo_sku === skuCode;
+      });
+      if (!cupo) return { total: 0, asignadas: 0, disponibles: 0 };
+      const total = Number(cupo.total_licencias || 0);
+      const asignadas = Number(activeByCupo.get(cupo.id) || 0);
+      return { total, asignadas, disponibles: Math.max(0, total - asignadas) };
+    };
+    const e3Stats = getPoolStats('O365_E3');
+    const e1Stats = getPoolStats('O365_E1');
+    const basicStats = getPoolStats('M365_BUSINESS_BASIC');
+    const disponibilidadSalud = {
+      e3: e3Stats,
+      e1_unificada: {
+        total: e1Stats.total + basicStats.total,
+        asignadas: e1Stats.asignadas + basicStats.asignadas,
+        disponibles: e1Stats.disponibles + basicStats.disponibles,
+        detalle_e1: e1Stats,
+        detalle_basic: basicStats
+      }
+    };
+
     res.json({
       solicitudes: enriched,
       establecimientos_salud: establecimientosSalud,
+      disponibilidad_salud: disponibilidadSalud,
       permisos: {
         puede_crear: canCreateSolicitudSalud(req.user),
         puede_aprobar: canApproveSolicitudSalud(req.user),

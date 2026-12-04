@@ -60,6 +60,7 @@ export default function SolicitudesSalud() {
 
   const [solicitudes, setSolicitudes] = useState<any[]>([]);
   const [establecimientosSalud, setEstablecimientosSalud] = useState<any[]>([]);
+  const [disponibilidadSalud, setDisponibilidadSalud] = useState<any | null>(null);
   const [permisos, setPermisos] = useState({
     puede_crear: false,
     puede_aprobar: false,
@@ -98,6 +99,7 @@ export default function SolicitudesSalud() {
       const res = await api.get('/solicitudes-salud');
       setSolicitudes(res.data.solicitudes || []);
       setEstablecimientosSalud(res.data.establecimientos_salud || []);
+      if (res.data.disponibilidad_salud) setDisponibilidadSalud(res.data.disponibilidad_salud);
       if (res.data.permisos) setPermisos(res.data.permisos);
       if (user?.establecimiento_id && !estSeleccionado) {
         setEstSeleccionado(String(user.establecimiento_id));
@@ -409,6 +411,106 @@ export default function SolicitudesSalud() {
           <button type="button" onClick={() => setFeedback(null)} className="underline ml-4 cursor-pointer">
             Cerrar
           </button>
+        </div>
+      )}
+
+      {/* Indicador de Licencias Disponibles Salud (visible para Aprobador Dirección de Salud y TI) */}
+      {(permisos.puede_aprobar || permisos.puede_exportar_ti) && disponibilidadSalud && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Card Office 365 E3 */}
+          {(() => {
+            const e3 = disponibilidadSalud.e3 || { total: 0, asignadas: 0, disponibles: 0 };
+            const pctUso = e3.total > 0 ? Math.min(100, Math.round((e3.asignadas / e3.total) * 100)) : 0;
+            return (
+              <div className="bg-white p-4 rounded-2xl shadow-sm border border-blue-200 flex flex-col justify-between gap-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-[#016098] uppercase">
+                      Office 365 E3 — Escritorio + Web + Teams
+                    </span>
+                    <p className="text-[11px] text-slate-600 mt-1.5 leading-snug">
+                      <strong>Perfil recomendado:</strong> Directivos, Jefaturas, Médicos, Cirujanos Dentistas, Enfermeras, Administrativos y profesionales que requieren <strong>Office instalado en el PC</strong> (Word, Excel, PowerPoint escritorio), correo, OneDrive (1 TB) y Microsoft Teams.
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Disponibles</div>
+                    <div className="text-xl font-black text-[#016098]">
+                      {e3.disponibles.toLocaleString('es-CL')}
+                      <span className="text-xs font-bold text-slate-400">
+                        {' '}
+                        / {e3.total.toLocaleString('es-CL')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${pctUso >= 90 ? 'bg-rose-500' : pctUso >= 80 ? 'bg-amber-500' : 'bg-[#016098]'}`}
+                      style={{ width: `${pctUso}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[10px] text-slate-500 font-semibold">
+                    <span>Asignadas: {e3.asignadas.toLocaleString('es-CL')} ({pctUso}%)</span>
+                    <span>Libres: {e3.disponibles.toLocaleString('es-CL')}</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Card Office 365 E1 + Business Basic (Unificadas) */}
+          {(() => {
+            const e1u = disponibilidadSalud.e1_unificada || {
+              total: 0,
+              asignadas: 0,
+              disponibles: 0,
+              detalle_e1: { disponibles: 0, total: 0 },
+              detalle_basic: { disponibles: 0, total: 0 }
+            };
+            const pctUso = e1u.total > 0 ? Math.min(100, Math.round((e1u.asignadas / e1u.total) * 100)) : 0;
+            return (
+              <div className="bg-white p-4 rounded-2xl shadow-sm border border-teal-200 flex flex-col justify-between gap-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-teal-100 text-teal-900 uppercase">
+                      Office 365 E1 + Business Basic (Unificadas) — Solo Web
+                    </span>
+                    <p className="text-[11px] text-slate-600 mt-1.5 leading-snug">
+                      <strong>Perfil recomendado:</strong> Personal operativo, Auxiliares de Servicio, Conductores, TENS o personal de apoyo que requiere <strong>correo institucional y Office en navegador web</strong> (sin aplicaciones instaladas en PC).
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Disponibles</div>
+                    <div className="text-xl font-black text-teal-700">
+                      {e1u.disponibles.toLocaleString('es-CL')}
+                      <span className="text-xs font-bold text-slate-400">
+                        {' '}
+                        / {e1u.total.toLocaleString('es-CL')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${pctUso >= 90 ? 'bg-rose-500' : pctUso >= 80 ? 'bg-amber-500' : 'bg-[#39BABD]'}`}
+                      style={{ width: `${pctUso}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-1 text-[10px] text-slate-500 font-semibold">
+                    <span>
+                      Desglose libres: E1 ({(e1u.detalle_e1?.disponibles || 0).toLocaleString('es-CL')}/
+                      {(e1u.detalle_e1?.total || 0).toLocaleString('es-CL')}) · Business Basic (
+                      {(e1u.detalle_basic?.disponibles || 0).toLocaleString('es-CL')}/
+                      {(e1u.detalle_basic?.total || 0).toLocaleString('es-CL')})
+                    </span>
+                    <span>Uso total: {pctUso}%</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
