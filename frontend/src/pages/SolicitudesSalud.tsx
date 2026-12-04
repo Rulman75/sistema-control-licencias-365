@@ -202,11 +202,49 @@ export default function SolicitudesSalud() {
     for (const it of sol.items || []) {
       map[it.id] = {
         estado_item: it.estado_item === 'RECHAZADO' ? 'RECHAZADO' : 'APROBADO',
-        licencia_aprobada: it.licencia_aprobada || it.licencia_solicitada || 'O365_E3',
+        licencia_aprobada: it.licencia_aprobada || '',
         correo_sugerido: it.correo_sugerido || ''
       };
     }
     setRevItems(map);
+  };
+
+  const asignarLicenciaATodosTi = (licCode: string) => {
+    if (!selectedSol) return;
+    setRevItems((prev) => {
+      const next = { ...prev };
+      for (const it of selectedSol.items || []) {
+        if (it.estado_item === 'APROBADO' || it.estado_item === 'CREADO_M365') {
+          next[it.id] = { ...(next[it.id] || { estado_item: 'APROBADO', correo_sugerido: it.correo_sugerido }), licencia_aprobada: licCode };
+        }
+      }
+      return next;
+    });
+  };
+
+  const guardarLicenciasTi = async (silent = false) => {
+    if (!selectedSol) return false;
+    setProcessingAction(true);
+    try {
+      const items = (selectedSol.items || [])
+        .filter((it: any) => it.estado_item === 'APROBADO' || it.estado_item === 'CREADO_M365')
+        .map((it: any) => ({
+          id: it.id,
+          licencia_aprobada: revItems[it.id]?.licencia_aprobada || '',
+          correo_sugerido: revItems[it.id]?.correo_sugerido || it.correo_sugerido
+        }));
+      await api.put(`/solicitudes-salud/${selectedSol.id}/licencias-ti`, { items });
+      if (!silent) {
+        showToast('ok', 'Licencias asignadas por TI guardadas correctamente.');
+      }
+      await cargarSolicitudes();
+      return true;
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error guardando licencias TI.');
+      return false;
+    } finally {
+      setProcessingAction(false);
+    }
   };
 
   const handleRevisar = async (accion: 'APROBAR' | 'RECHAZAR') => {
@@ -216,7 +254,6 @@ export default function SolicitudesSalud() {
       const items_revision = (selectedSol.items || []).map((it: any) => ({
         id: it.id,
         estado_item: revItems[it.id]?.estado_item || 'APROBADO',
-        licencia_aprobada: revItems[it.id]?.licencia_aprobada || it.licencia_solicitada,
         correo_sugerido: revItems[it.id]?.correo_sugerido || it.correo_sugerido
       }));
       const res = await api.post(`/solicitudes-salud/${selectedSol.id}/revisar`, {
@@ -236,6 +273,11 @@ export default function SolicitudesSalud() {
 
   const descargarCsvM365 = async (sol: any, licencia: string) => {
     try {
+      // Guardar primero las licencias que TI definió en pantalla antes de exportar el CSV
+      if (selectedSol && selectedSol.id === sol.id && sol.estado === 'APROBADA_SALUD') {
+        const ok = await guardarLicenciasTi(true);
+        if (!ok) return;
+      }
       const res = await api.get(`/solicitudes-salud/${sol.id}/export-m365-csv?licencia=${licencia}`, {
         responseType: 'blob'
       });
@@ -489,7 +531,9 @@ export default function SolicitudesSalud() {
                   {solicitudesFiltradas.map((s) => {
                     const badge = getEstadoBadge(s.estado);
                     const BadgeIcon = badge.icon;
-                    const licMap = s.estado === 'PENDIENTE_APROBACION' ? s.resumen_licencias : s.resumen_aprobadas;
+                    const licMap = s.resumen_aprobadas || {};
+                    const hasAnyAssignedLic =
+                      (licMap.O365_E3 || 0) + (licMap.O365_E1 || 0) + (licMap.M365_BUSINESS_BASIC || 0) > 0;
                     return (
                       <tr key={s.id} className="hover:bg-slate-50/80 transition">
                         <td className="py-3 px-4">
@@ -509,23 +553,27 @@ export default function SolicitudesSalud() {
                           </span>
                         </td>
                         <td className="py-3 px-4">
-                          <div className="flex flex-wrap gap-1">
-                            {licMap?.O365_E3 > 0 && (
-                              <span className="px-2 py-0.5 rounded bg-blue-100 text-[#016098] font-bold text-[10px]">
-                                E3: {licMap.O365_E3}
-                              </span>
-                            )}
-                            {licMap?.O365_E1 > 0 && (
-                              <span className="px-2 py-0.5 rounded bg-teal-100 text-teal-800 font-bold text-[10px]">
-                                E1: {licMap.O365_E1}
-                              </span>
-                            )}
-                            {licMap?.M365_BUSINESS_BASIC > 0 && (
-                              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
-                                Basic: {licMap.M365_BUSINESS_BASIC}
-                              </span>
-                            )}
-                          </div>
+                          {hasAnyAssignedLic ? (
+                            <div className="flex flex-wrap gap-1">
+                              {licMap.O365_E3 > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-blue-100 text-[#016098] font-bold text-[10px]">
+                                  E3: {licMap.O365_E3}
+                                </span>
+                              )}
+                              {licMap.O365_E1 > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-teal-100 text-teal-800 font-bold text-[10px]">
+                                  E1: {licMap.O365_E1}
+                                </span>
+                              )}
+                              {licMap.M365_BUSINESS_BASIC > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
+                                  Basic: {licMap.M365_BUSINESS_BASIC}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] italic text-slate-400">Por definir TI</span>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-center">
                           <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${badge.cls}`}>
@@ -666,7 +714,6 @@ export default function SolicitudesSalud() {
                     <th className="py-2.5 px-3">Apellidos *</th>
                     <th className="py-2.5 px-3">RUT</th>
                     <th className="py-2.5 px-3">Cargo / Puesto</th>
-                    <th className="py-2.5 px-3">Licencia</th>
                     <th className="py-2.5 px-3">Correo Sugerido (@cmds-salud.cl)</th>
                     <th className="py-2.5 px-3">Observación</th>
                     <th className="py-2.5 px-3 text-center">Quitar</th>
@@ -711,19 +758,8 @@ export default function SolicitudesSalud() {
                           value={row.cargo}
                           onChange={(e) => updateDraftRow(idx, 'cargo', e.target.value)}
                           placeholder="Cirujano Dentista / TENS"
-                          className="w-36 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                          className="w-40 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
                         />
-                      </td>
-                      <td className="py-2 px-2">
-                        <select
-                          value={row.licencia_solicitada}
-                          onChange={(e) => updateDraftRow(idx, 'licencia_solicitada', e.target.value)}
-                          className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-bold text-[#016098]"
-                        >
-                          <option value="O365_E3">Office 365 E3</option>
-                          <option value="O365_E1">Office 365 E1</option>
-                          <option value="M365_BUSINESS_BASIC">Business Basic</option>
-                        </select>
                       </td>
                       <td className="py-2 px-2">
                         <input
@@ -841,83 +877,143 @@ export default function SolicitudesSalud() {
                 </div>
               </div>
 
-              {/* PANEL TI: DESCARGA CSV OFICIAL MICROSOFT 365 AGRUPADO POR LICENCIA */}
+              {/* PANEL TI: ASIGNACIÓN DE LICENCIAS + DESCARGA CSV OFICIAL MICROSOFT 365 */}
               {(selectedSol.estado === 'APROBADA_SALUD' || selectedSol.estado === 'COMPLETADA') &&
-                permisos.puede_exportar_ti && (
-                  <div className="p-4 rounded-2xl bg-blue-50 border-2 border-[#016098]/30 space-y-3">
-                    <div className="flex items-center gap-2 text-[#016098] font-extrabold text-sm">
-                      <FileSpreadsheet className="w-4 h-4" />
-                      <span>Panel TI — Descarga de CSV Oficial para Microsoft 365 (Import_User_Sample.csv)</span>
-                    </div>
-                    <p className="text-xs text-slate-700">
-                      Descarga los archivos separados por tipo de licencia para subirlos en{' '}
-                      <strong>admin.cloud.microsoft → Usuarios activos → Agregar varios usuarios</strong>:
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      {selectedSol.resumen_aprobadas?.O365_E3 > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => descargarCsvM365(selectedSol, 'O365_E3')}
-                          className="px-3.5 py-2 rounded-xl bg-[#016098] hover:bg-[#024a8d] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>CSV M365 — Office 365 E3 ({selectedSol.resumen_aprobadas.O365_E3})</span>
-                        </button>
-                      )}
-                      {selectedSol.resumen_aprobadas?.O365_E1 > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => descargarCsvM365(selectedSol, 'O365_E1')}
-                          className="px-3.5 py-2 rounded-xl bg-[#39BABD] hover:bg-teal-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>CSV M365 — Office 365 E1 ({selectedSol.resumen_aprobadas.O365_E1})</span>
-                        </button>
-                      )}
-                      {selectedSol.resumen_aprobadas?.M365_BUSINESS_BASIC > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => descargarCsvM365(selectedSol, 'M365_BUSINESS_BASIC')}
-                          className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>CSV M365 — Business Basic ({selectedSol.resumen_aprobadas.M365_BUSINESS_BASIC})</span>
-                        </button>
-                      )}
-                      {selectedSol.total_aprobados > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => descargarCsvM365(selectedSol, 'TODAS')}
-                          className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>CSV Todo Junto ({selectedSol.total_aprobados})</span>
-                        </button>
-                      )}
-                    </div>
+                permisos.puede_exportar_ti &&
+                (() => {
+                  const aprobItems = (selectedSol.items || []).filter(
+                    (it: any) => it.estado_item === 'APROBADO' || it.estado_item === 'CREADO_M365'
+                  );
+                  const liveCounts = { O365_E3: 0, O365_E1: 0, M365_BUSINESS_BASIC: 0, SIN_ASIGNAR: 0 };
+                  for (const it of aprobItems) {
+                    const l =
+                      selectedSol.estado === 'APROBADA_SALUD'
+                        ? revItems[it.id]?.licencia_aprobada || ''
+                        : it.licencia_aprobada || '';
+                    if (l === 'O365_E3' || l === 'O365_E1' || l === 'M365_BUSINESS_BASIC') liveCounts[l]++;
+                    else liveCounts.SIN_ASIGNAR++;
+                  }
 
-                    {selectedSol.estado === 'APROBADA_SALUD' && (
-                      <div className="pt-3 border-t border-blue-200 flex flex-col sm:flex-row gap-2 items-center">
-                        <input
-                          type="text"
-                          value={obsTi}
-                          onChange={(e) => setObsTi(e.target.value)}
-                          placeholder="Observación TI (ej: CSV importado OK en admin.cloud.microsoft)"
-                          className="flex-1 w-full rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs"
-                        />
-                        <button
-                          type="button"
-                          disabled={processingAction}
-                          onClick={handleCompletarTi}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer shrink-0"
-                        >
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>Marcar como Completada en M365</span>
-                        </button>
+                  return (
+                    <div className="p-4 rounded-2xl bg-blue-50 border-2 border-[#016098]/30 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-[#016098] font-extrabold text-sm">
+                          <FileSpreadsheet className="w-4 h-4" />
+                          <span>Panel TI — Asignación de Licencias y Descarga CSV Microsoft 365</span>
+                        </div>
+                        {selectedSol.estado === 'APROBADA_SALUD' && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-bold text-slate-600">Asignar a todos:</span>
+                            <button
+                              type="button"
+                              onClick={() => asignarLicenciaATodosTi('O365_E3')}
+                              className="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100 text-[#016098] border border-blue-300 text-[11px] font-extrabold cursor-pointer"
+                            >
+                              Todos E3
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => asignarLicenciaATodosTi('O365_E1')}
+                              className="px-2.5 py-1 rounded-lg bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 text-[11px] font-extrabold cursor-pointer"
+                            >
+                              Todos E1
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => asignarLicenciaATodosTi('M365_BUSINESS_BASIC')}
+                              className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-extrabold cursor-pointer"
+                            >
+                              Todos Basic
+                            </button>
+                            <button
+                              type="button"
+                              disabled={processingAction}
+                              onClick={() => guardarLicenciasTi(false)}
+                              className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-extrabold cursor-pointer"
+                            >
+                              Guardar Licencias
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                )}
+
+                      <p className="text-xs text-slate-700">
+                        1. Selecciona la licencia de cada funcionario en la tabla inferior → 2. Descarga los CSV separados por tipo de licencia para subirlos en{' '}
+                        <strong>admin.cloud.microsoft → Usuarios activos → Agregar varios usuarios</strong>.
+                      </p>
+
+                      {liveCounts.SIN_ASIGNAR > 0 && selectedSol.estado === 'APROBADA_SALUD' && (
+                        <div className="p-2.5 rounded-xl bg-amber-100 border border-amber-300 text-xs font-bold text-amber-950">
+                          ⚠ Hay {liveCounts.SIN_ASIGNAR} cuenta(s) aprobada(s) sin licencia asignada por TI todavía. Asigna su licencia abajo para habilitar su CSV por plan.
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap gap-2">
+                        {liveCounts.O365_E3 > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => descargarCsvM365(selectedSol, 'O365_E3')}
+                            className="px-3.5 py-2 rounded-xl bg-[#016098] hover:bg-[#024a8d] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>CSV M365 — Office 365 E3 ({liveCounts.O365_E3})</span>
+                          </button>
+                        )}
+                        {liveCounts.O365_E1 > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => descargarCsvM365(selectedSol, 'O365_E1')}
+                            className="px-3.5 py-2 rounded-xl bg-[#39BABD] hover:bg-teal-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>CSV M365 — Office 365 E1 ({liveCounts.O365_E1})</span>
+                          </button>
+                        )}
+                        {liveCounts.M365_BUSINESS_BASIC > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => descargarCsvM365(selectedSol, 'M365_BUSINESS_BASIC')}
+                            className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>CSV M365 — Business Basic ({liveCounts.M365_BUSINESS_BASIC})</span>
+                          </button>
+                        )}
+                        {aprobItems.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => descargarCsvM365(selectedSol, 'TODAS')}
+                            className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>CSV Todo Junto ({aprobItems.length})</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {selectedSol.estado === 'APROBADA_SALUD' && (
+                        <div className="pt-3 border-t border-blue-200 flex flex-col sm:flex-row gap-2 items-center">
+                          <input
+                            type="text"
+                            value={obsTi}
+                            onChange={(e) => setObsTi(e.target.value)}
+                            placeholder="Observación TI (ej: CSV importado OK en admin.cloud.microsoft)"
+                            className="flex-1 w-full rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={processingAction}
+                            onClick={handleCompletarTi}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer shrink-0"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Marcar como Completada en M365</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
               {/* Tabla de Funcionarios */}
               <div className="border border-slate-200 rounded-xl overflow-x-auto">
@@ -929,13 +1025,19 @@ export default function SolicitudesSalud() {
                       <th className="py-2.5 px-3">RUT</th>
                       <th className="py-2.5 px-3">Cargo</th>
                       <th className="py-2.5 px-3">Correo (@cmds-salud.cl)</th>
-                      <th className="py-2.5 px-3">Licencia</th>
+                      {(permisos.puede_exportar_ti || selectedSol.estado === 'COMPLETADA') && (
+                        <th className="py-2.5 px-3">Licencia (TI)</th>
+                      )}
                       <th className="py-2.5 px-3 text-center">Estado Ítem</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {(selectedSol.items || []).map((it: any, idx: number) => {
                       const canEditReview = selectedSol.estado === 'PENDIENTE_APROBACION' && permisos.puede_aprobar;
+                      const canEditTiLic =
+                        selectedSol.estado === 'APROBADA_SALUD' &&
+                        permisos.puede_exportar_ti &&
+                        (it.estado_item === 'APROBADO' || it.estado_item === 'CREADO_M365');
                       const rv = revItems[it.id];
                       return (
                         <tr key={it.id} className="hover:bg-slate-50/50">
@@ -944,7 +1046,7 @@ export default function SolicitudesSalud() {
                           <td className="py-2.5 px-3 font-mono text-slate-600">{it.rut || '-'}</td>
                           <td className="py-2.5 px-3 text-slate-700">{it.cargo || '-'}</td>
                           <td className="py-2.5 px-3 font-mono">
-                            {canEditReview ? (
+                            {canEditReview || canEditTiLic ? (
                               <input
                                 type="text"
                                 value={rv?.correo_sugerido || ''}
@@ -960,28 +1062,37 @@ export default function SolicitudesSalud() {
                               <span className="text-[#016098] font-semibold">{it.correo_sugerido}</span>
                             )}
                           </td>
-                          <td className="py-2.5 px-3">
-                            {canEditReview ? (
-                              <select
-                                value={rv?.licencia_aprobada || 'O365_E3'}
-                                onChange={(e) =>
-                                  setRevItems((prev) => ({
-                                    ...prev,
-                                    [it.id]: { ...prev[it.id], licencia_aprobada: e.target.value }
-                                  }))
-                                }
-                                className="rounded border border-slate-300 px-2 py-1 text-xs font-bold text-[#016098]"
-                              >
-                                <option value="O365_E3">Office 365 E3</option>
-                                <option value="O365_E1">Office 365 E1</option>
-                                <option value="M365_BUSINESS_BASIC">Business Basic</option>
-                              </select>
-                            ) : (
-                              <span className="font-bold text-slate-800">
-                                {LIC_LABELS[it.licencia_aprobada || it.licencia_solicitada] || it.licencia_solicitada}
-                              </span>
-                            )}
-                          </td>
+                          {(permisos.puede_exportar_ti || selectedSol.estado === 'COMPLETADA') && (
+                            <td className="py-2.5 px-3">
+                              {canEditTiLic ? (
+                                <select
+                                  value={rv?.licencia_aprobada || ''}
+                                  onChange={(e) =>
+                                    setRevItems((prev) => ({
+                                      ...prev,
+                                      [it.id]: { ...prev[it.id], licencia_aprobada: e.target.value }
+                                    }))
+                                  }
+                                  className={`rounded border px-2 py-1 text-xs font-bold ${
+                                    rv?.licencia_aprobada
+                                      ? 'border-blue-300 bg-blue-50/60 text-[#016098]'
+                                      : 'border-amber-400 bg-amber-50 text-amber-900'
+                                  }`}
+                                >
+                                  <option value="">-- Elegir Licencia --</option>
+                                  <option value="O365_E3">Office 365 E3</option>
+                                  <option value="O365_E1">Office 365 E1</option>
+                                  <option value="M365_BUSINESS_BASIC">Business Basic</option>
+                                </select>
+                              ) : (
+                                <span className="font-bold text-slate-800">
+                                  {LIC_LABELS[it.licencia_aprobada] || (
+                                    <span className="text-[11px] italic text-slate-400">Por definir TI</span>
+                                  )}
+                                </span>
+                              )}
+                            </td>
+                          )}
                           <td className="py-2.5 px-3 text-center">
                             {canEditReview ? (
                               <select

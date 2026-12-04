@@ -55,7 +55,7 @@ export default function UsuariosSistema() {
     try {
       const [res, estRes] = await Promise.all([
         api.get('/sistema-usuarios'),
-        api.get('/establecimientos').catch(() => ({ data: { establecimientos: [] } }))
+        api.get('/catalogos').catch(() => ({ data: { establecimientos: [] } }))
       ]);
       setUsuarios(res.data.usuarios_sistema || []);
       setAuditoria(res.data.auditoria || []);

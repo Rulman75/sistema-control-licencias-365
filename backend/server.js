@@ -3011,23 +3011,20 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
       );
     }
 
-    // Agregar contadores rápidos por licencia aprobada/solicitada
+    // Agregar contadores rápidos por licencia asignada por TI
     const enriched = solicitudes.map(s => {
-      const counts = { O365_E3: 0, O365_E1: 0, M365_BUSINESS_BASIC: 0 };
-      const approvedCounts = { O365_E3: 0, O365_E1: 0, M365_BUSINESS_BASIC: 0 };
+      const approvedCounts = { O365_E3: 0, O365_E1: 0, M365_BUSINESS_BASIC: 0, SIN_ASIGNAR: 0 };
       for (const it of s.items) {
-        const lSol = it.licencia_solicitada || 'O365_E3';
-        if (counts[lSol] !== undefined) counts[lSol]++;
         if (it.estado_item === 'APROBADO' || it.estado_item === 'CREADO_M365') {
-          const lApr = it.licencia_aprobada || lSol;
+          const lApr = it.licencia_aprobada || '';
           if (approvedCounts[lApr] !== undefined) approvedCounts[lApr]++;
+          else approvedCounts.SIN_ASIGNAR++;
         }
       }
       return {
         ...s,
         total_items: s.items.length,
         total_aprobados: s.items.filter(i => i.estado_item === 'APROBADO' || i.estado_item === 'CREADO_M365').length,
-        resumen_licencias: counts,
         resumen_aprobadas: approvedCounts
       };
     });
@@ -3055,7 +3052,6 @@ app.get('/api/solicitudes-salud/plantilla-excel', requireAuth, (req, res) => {
         Apellidos: 'PEREZ SOTO',
         RUT: '16.543.210-K',
         Cargo: 'Cirujano Dentista',
-        Licencia_Solicitada: 'E3',
         Telefono_Oficina: '',
         Telefono_Movil: '+56912345678',
         Correo_Alternativo: '',
@@ -3066,7 +3062,6 @@ app.get('/api/solicitudes-salud/plantilla-excel', requireAuth, (req, res) => {
         Apellidos: 'GONZALEZ RUIZ',
         RUT: '18.765.432-1',
         Cargo: 'Auxiliar de Servicio',
-        Licencia_Solicitada: 'E1',
         Telefono_Oficina: '',
         Telefono_Movil: '',
         Correo_Alternativo: '',
@@ -3080,7 +3075,6 @@ app.get('/api/solicitudes-salud/plantilla-excel', requireAuth, (req, res) => {
       { wch: 24 },
       { wch: 16 },
       { wch: 26 },
-      { wch: 20 },
       { wch: 18 },
       { wch: 18 },
       { wch: 26 },
@@ -3252,7 +3246,7 @@ app.post('/api/solicitudes-salud', requireAuth, async (req, res) => {
           telefono_movil: String(it.telefono_movil || '').trim(),
           correo_alternativo: String(it.correo_alternativo || '').trim().toLowerCase(),
           correo_sugerido: correo,
-          licencia_solicitada: normalizeLicenciaSalud(it.licencia_solicitada),
+          licencia_solicitada: 'PENDIENTE_TI',
           observacion: String(it.observacion || '').trim()
         };
       })
@@ -3297,7 +3291,7 @@ app.post('/api/solicitudes-salud', requireAuth, async (req, res) => {
           await client.query(
             `INSERT INTO solicitudes_cuentas_items
              (solicitud_id, rut, nombres, apellidos, nombre_completo, cargo, departamento, telefono_oficina, telefono_movil, correo_alternativo, correo_sugerido, licencia_solicitada, licencia_aprobada, estado_item, observacion, created_at, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,'PENDIENTE',$13,$14,$14)`,
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'','PENDIENTE',$13,$14,$14)`,
             [
               createdSol.id,
               pi.rut,
@@ -3431,14 +3425,13 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
               : rev && rev.estado_item === 'RECHAZADO'
               ? 'RECHAZADO'
               : 'APROBADO';
-          const licApr = rev && rev.licencia_aprobada ? normalizeLicenciaSalud(rev.licencia_aprobada) : it.licencia_aprobada || it.licencia_solicitada;
           const correoFinal = rev && rev.correo_sugerido ? String(rev.correo_sugerido).trim().toLowerCase() : it.correo_sugerido;
 
           await client.query(
             `UPDATE solicitudes_cuentas_items
-             SET estado_item = $1, licencia_aprobada = $2, correo_sugerido = $3, updated_at = $4
-             WHERE id = $5`,
-            [itemEstado, licApr, correoFinal, nowIso, it.id]
+             SET estado_item = $1, correo_sugerido = $2, updated_at = $3
+             WHERE id = $4`,
+            [itemEstado, correoFinal, nowIso, it.id]
           );
         }
         await client.query('COMMIT');
@@ -3496,6 +3489,68 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
   }
 });
 
+app.put('/api/solicitudes-salud/:id/licencias-ti', requireAuth, requireSystemAdmin, async (req, res) => {
+  try {
+    const solId = Number(req.params.id);
+    const { items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Debe enviar las licencias asignadas por TI.' });
+    }
+    const nowIso = new Date().toISOString();
+    const pool = getPool();
+
+    if (isPgAvailable() && pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        for (const it of items) {
+          const licVal = it.licencia_aprobada ? normalizeLicenciaSalud(it.licencia_aprobada) : '';
+          const correoVal = it.correo_sugerido ? String(it.correo_sugerido).trim().toLowerCase() : null;
+          if (correoVal) {
+            await client.query(
+              `UPDATE solicitudes_cuentas_items
+               SET licencia_aprobada = $1, correo_sugerido = $2, updated_at = $3
+               WHERE id = $4 AND solicitud_id = $5`,
+              [licVal, correoVal, nowIso, Number(it.id), solId]
+            );
+          } else {
+            await client.query(
+              `UPDATE solicitudes_cuentas_items
+               SET licencia_aprobada = $1, updated_at = $2
+               WHERE id = $3 AND solicitud_id = $4`,
+              [licVal, nowIso, Number(it.id), solId]
+            );
+          }
+        }
+        await client.query(`UPDATE solicitudes_cuentas_salud SET updated_at = $1 WHERE id = $2`, [nowIso, solId]);
+        await client.query('COMMIT');
+      } catch (txErr) {
+        await client.query('ROLLBACK');
+        throw txErr;
+      } finally {
+        client.release();
+      }
+    } else {
+      const store = readLocalStore();
+      const map = new Map(items.map(i => [Number(i.id), i]));
+      for (const row of (store.solicitudes_cuentas_items || []).filter(i => i.solicitud_id === solId)) {
+        const upd = map.get(row.id);
+        if (upd) {
+          row.licencia_aprobada = upd.licencia_aprobada ? normalizeLicenciaSalud(upd.licencia_aprobada) : '';
+          if (upd.correo_sugerido) row.correo_sugerido = String(upd.correo_sugerido).trim().toLowerCase();
+          row.updated_at = nowIso;
+        }
+      }
+      writeLocalStore(store);
+    }
+
+    res.json({ status: 'ok', message: 'Licencias asignadas por TI guardadas correctamente.' });
+  } catch (err) {
+    console.error('[PUT LICENCIAS TI ERROR]:', err);
+    res.status(500).json({ error: 'Error guardando las licencias asignadas por TI.' });
+  }
+});
+
 app.get('/api/solicitudes-salud/:id/export-m365-csv', requireAuth, requireSystemAdmin, async (req, res) => {
   try {
     const solId = Number(req.params.id);
@@ -3523,7 +3578,7 @@ app.get('/api/solicitudes-salud/:id/export-m365-csv', requireAuth, requireSystem
 
     let filtrados = items.filter(i => i.estado_item === 'APROBADO' || i.estado_item === 'CREADO_M365');
     if (licenciaFiltro !== 'TODAS') {
-      filtrados = filtrados.filter(i => (i.licencia_aprobada || i.licencia_solicitada) === licenciaFiltro);
+      filtrados = filtrados.filter(i => (i.licencia_aprobada || '') === licenciaFiltro);
     }
     if (!filtrados.length) {
       return res.status(400).json({ error: 'No hay cuentas aprobadas para la licencia seleccionada.' });
