@@ -90,6 +90,12 @@ export default function SolicitudesSalud() {
   const [obsTi, setObsTi] = useState('');
   const [processingAction, setProcessingAction] = useState(false);
 
+  // Estado Paso Final TI: Subir CSV Resultados M365 y Enviar Correo Automático al Director
+  const [archivoResultadosM365, setArchivoResultadosM365] = useState<File | null>(null);
+  const [destinatarioCorreo, setDestinatarioCorreo] = useState('');
+  const [ccCorreo, setCcCorreo] = useState('');
+  const [sendingResults, setSendingResults] = useState(false);
+
   const showToast = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
     setTimeout(() => setFeedback(null), 7000);
@@ -208,6 +214,9 @@ export default function SolicitudesSalud() {
     setSelectedSol(sol);
     setObsAprobacion(sol.observacion_aprobacion || '');
     setObsTi(sol.observacion_ti || '');
+    setArchivoResultadosM365(null);
+    setDestinatarioCorreo(sol.solicitante_email || sol.solicitante_username || '');
+    setCcCorreo('');
     const map: Record<number, { estado_item: string; licencia_aprobada: string; correo_sugerido: string }> = {};
     for (const it of sol.items || []) {
       map[it.id] = {
@@ -319,6 +328,55 @@ export default function SolicitudesSalud() {
       showToast('err', err.response?.data?.error || 'Error marcando la solicitud como completada.');
     } finally {
       setProcessingAction(false);
+    }
+  };
+
+  const handleProcesarResultadosM365 = async (enviarCorreo: boolean) => {
+    if (!selectedSol || !archivoResultadosM365) {
+      showToast('err', 'Primero selecciona el archivo CSV de resultados descargado desde Microsoft 365.');
+      return;
+    }
+    if (enviarCorreo && !destinatarioCorreo.trim()) {
+      showToast('err', 'Debes indicar el correo del Director destinatario.');
+      return;
+    }
+    setSendingResults(true);
+    try {
+      const fd = new FormData();
+      fd.append('archivo', archivoResultadosM365);
+      fd.append('enviar_correo', enviarCorreo ? 'true' : 'false');
+      fd.append('marcar_completada', enviarCorreo ? 'true' : 'false');
+      fd.append('destinatario', destinatarioCorreo.trim());
+      fd.append('cc', ccCorreo.trim());
+
+      const res = await api.post(`/solicitudes-salud/${selectedSol.id}/procesar-resultados-m365`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      // Descargar copia local del Excel corporativo generado
+      if (res.data.excel_base64 && res.data.excel_filename) {
+        const bytes = Uint8Array.from(atob(res.data.excel_base64), (c) => c.charCodeAt(0));
+        const blob = new Blob([bytes], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.setAttribute('download', res.data.excel_filename);
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+
+      showToast('ok', res.data.message);
+      if (enviarCorreo) {
+        setSelectedSol(null);
+        await cargarSolicitudes();
+      }
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error procesando el CSV de resultados de Microsoft 365.');
+    } finally {
+      setSendingResults(false);
     }
   };
 
@@ -1183,23 +1241,85 @@ export default function SolicitudesSalud() {
                         )}
                       </div>
 
+                      {/* Paso Final TI: Subir CSV Resultados de Microsoft 365 -> Excel Corporativo + Envío Automático desde informatica@cmds.cl */}
+                      <div className="pt-3 border-t border-blue-200 space-y-2.5">
+                        <div className="text-xs font-extrabold text-[#016098] flex items-center justify-between flex-wrap gap-1">
+                          <span>3. Entrega de Credenciales al Director (subir CSV "Descargar resultados" de M365)</span>
+                          <span className="text-[10px] font-mono bg-white px-2 py-0.5 rounded border border-blue-200 text-slate-600">
+                            Remitente: informatica@cmds.cl
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                          <label className="px-3 py-2 rounded-xl bg-white hover:bg-blue-100/60 border border-blue-300 text-xs font-bold text-[#016098] inline-flex items-center gap-1.5 cursor-pointer truncate">
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {archivoResultadosM365 ? archivoResultadosM365.name : 'Seleccionar CSV resultados M365'}
+                            </span>
+                            <input
+                              type="file"
+                              accept=".csv,.xlsx,.xls"
+                              onChange={(e) => setArchivoResultadosM365(e.target.files?.[0] || null)}
+                              className="hidden"
+                            />
+                          </label>
+                          <input
+                            type="email"
+                            value={destinatarioCorreo}
+                            onChange={(e) => setDestinatarioCorreo(e.target.value)}
+                            placeholder="Correo Director (Para)"
+                            className="rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={ccCorreo}
+                            onChange={(e) => setCcCorreo(e.target.value)}
+                            placeholder="Copia CC (opcional, separar por coma)"
+                            className="rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={sendingResults || !archivoResultadosM365}
+                            onClick={() => handleProcesarResultadosM365(true)}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>
+                              {sendingResults
+                                ? 'Enviando correo...'
+                                : 'Enviar Excel con Credenciales al Director y Completar'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sendingResults || !archivoResultadosM365}
+                            onClick={() => handleProcesarResultadosM365(false)}
+                            className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Solo Generar y Descargar Excel</span>
+                          </button>
+                        </div>
+                      </div>
+
                       {selectedSol.estado === 'APROBADA_SALUD' && (
                         <div className="pt-3 border-t border-blue-200 flex flex-col sm:flex-row gap-2 items-center">
                           <input
                             type="text"
                             value={obsTi}
                             onChange={(e) => setObsTi(e.target.value)}
-                            placeholder="Observación TI (ej: CSV importado OK en admin.cloud.microsoft)"
+                            placeholder="O cerrar manualmente sin envío automático (observación TI)"
                             className="flex-1 w-full rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs"
                           />
                           <button
                             type="button"
                             disabled={processingAction}
                             onClick={handleCompletarTi}
-                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer shrink-0"
+                            className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                           >
                             <CheckCircle2 className="w-4 h-4" />
-                            <span>Marcar como Completada en M365</span>
+                            <span>Solo Marcar Completada</span>
                           </button>
                         </div>
                       )}

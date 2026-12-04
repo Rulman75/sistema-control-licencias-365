@@ -1192,6 +1192,111 @@ function startAutoSyncScheduler() {
   }, 60 * 1000).unref();
 }
 
+// ============================================================================
+// 8. ENVÍO DE CORREO CORPORATIVO VÍA MICROSOFT GRAPH (Mail.Send + CERT X.509)
+// ============================================================================
+function graphPostJson(token, urlStr, payload) {
+  return new Promise((resolve, reject) => {
+    const bodyStr = JSON.stringify(payload);
+    const parsedUrl = new URL(urlStr);
+    const req = https.request(
+      {
+        hostname: parsedUrl.hostname,
+        path: parsedUrl.pathname + parsedUrl.search,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr, 'utf8')
+        }
+      },
+      res => {
+        let data = '';
+        res.on('data', chunk => {
+          data += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve(data ? JSON.parse(data) : { status: 'accepted' });
+          } else {
+            let errDetail = data;
+            try {
+              const parsed = JSON.parse(data);
+              errDetail = parsed?.error?.message || parsed?.error?.code || data;
+            } catch {}
+            reject(new Error(`Graph API HTTP ${res.statusCode}: ${errDetail}`));
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.write(bodyStr);
+    req.end();
+  });
+}
+
+async function sendGraphMailWithAttachment({
+  fromEmail = process.env.M365_SENDER_EMAIL || 'informatica@cmds.cl',
+  toEmails = [],
+  ccEmails = [],
+  subject,
+  htmlBody,
+  attachmentName,
+  attachmentBuffer,
+  attachmentContentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+}) {
+  const cleanTo = (Array.isArray(toEmails) ? toEmails : [toEmails])
+    .map(e => String(e || '').trim().toLowerCase())
+    .filter(e => e.includes('@'));
+  const cleanCc = (Array.isArray(ccEmails) ? ccEmails : [ccEmails])
+    .map(e => String(e || '').trim().toLowerCase())
+    .filter(e => e.includes('@'));
+
+  if (cleanTo.length === 0) {
+    throw new Error('Debe indicar al menos un correo destinatario válido.');
+  }
+
+  const config = await getSyncConfig();
+  const token = await getGraphAccessToken(config);
+
+  const message = {
+    subject: String(subject || 'Notificación CMDS Microsoft 365'),
+    body: {
+      contentType: 'HTML',
+      content: String(htmlBody || '')
+    },
+    toRecipients: cleanTo.map(address => ({ emailAddress: { address } }))
+  };
+
+  if (cleanCc.length > 0) {
+    message.ccRecipients = cleanCc.map(address => ({ emailAddress: { address } }));
+  }
+
+  if (attachmentName && attachmentBuffer) {
+    message.attachments = [
+      {
+        '@odata.type': '#microsoft.graph.fileAttachment',
+        name: attachmentName,
+        contentType: attachmentContentType,
+        contentBytes: Buffer.from(attachmentBuffer).toString('base64')
+      }
+    ];
+  }
+
+  const url = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(fromEmail)}/sendMail`;
+  try {
+    await graphPostJson(token, url, { message, saveToSentItems: true });
+    return { ok: true, from: fromEmail, to: cleanTo, cc: cleanCc };
+  } catch (err) {
+    if (String(err.message || '').includes('403') || String(err.message || '').includes('Access is denied')) {
+      throw new Error(
+        `Falta autorizar el permiso de aplicación "Mail.Send" en Microsoft Entra ID (App ${config.client_id}) con consentimiento de administrador para enviar desde ${fromEmail}. Detalle: ${err.message}`
+      );
+    }
+    throw err;
+  }
+}
+
 module.exports = {
   generateX509CertPair,
   getSyncConfig,
@@ -1199,5 +1304,6 @@ module.exports = {
   getSyncHistory,
   testGraphConnection,
   runMicrosoft365Sync,
-  startAutoSyncScheduler
+  startAutoSyncScheduler,
+  sendGraphMailWithAttachment
 };

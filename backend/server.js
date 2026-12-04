@@ -33,7 +33,8 @@ const {
   getSyncHistory,
   testGraphConnection,
   runMicrosoft365Sync,
-  startAutoSyncScheduler
+  startAutoSyncScheduler,
+  sendGraphMailWithAttachment
 } = require('./graphSync');
 
 const app = express();
@@ -3793,6 +3794,221 @@ app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAd
   } catch (err) {
     console.error('[COMPLETAR SOLICITUD SALUD TI ERROR]:', err);
     res.status(500).json({ error: 'Error al marcar la solicitud como completada.' });
+  }
+});
+
+// Procesar CSV de resultados descargado de Microsoft 365, generar Excel corporativo y enviar por correo al Director
+app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, requireSystemAdmin, upload.single('archivo'), async (req, res) => {
+  try {
+    const solId = Number(req.params.id);
+    if (!req.file) {
+      return res.status(400).json({ error: 'Debe adjuntar el archivo CSV de resultados descargado desde Microsoft 365.' });
+    }
+
+    const enviarCorreo = String(req.body.enviar_correo || 'false').toLowerCase() === 'true';
+    const marcarCompletada = String(req.body.marcar_completada || 'true').toLowerCase() === 'true';
+    const destinatarioInput = String(req.body.destinatario || '').trim();
+    const ccInput = String(req.body.cc || '').trim();
+    const remitente = process.env.M365_SENDER_EMAIL || 'informatica@cmds.cl';
+
+    const pool = getPool();
+    let sol = null;
+    let solItems = [];
+    if (isPgAvailable() && pool) {
+      const solRes = await pool.query('SELECT * FROM solicitudes_cuentas_salud WHERE id = $1', [solId]);
+      if (solRes.rowCount === 0) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      sol = solRes.rows[0];
+      const itRes = await pool.query('SELECT * FROM solicitudes_cuentas_items WHERE solicitud_id = $1 ORDER BY id ASC', [solId]);
+      solItems = itRes.rows;
+    } else {
+      const store = readLocalStore();
+      sol = (store.solicitudes_cuentas_salud || []).find(s => s.id === solId);
+      if (!sol) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      solItems = (store.solicitudes_cuentas_items || []).filter(i => i.solicitud_id === solId);
+    }
+
+    // Leer CSV/Excel descargado de Microsoft 365 (soporta UTF-8 con BOM y Windows-1252)
+    const wbIn = XLSX.read(req.file.buffer, { type: 'buffer', codepage: 65001 });
+    const rawRows = XLSX.utils.sheet_to_json(wbIn.Sheets[wbIn.SheetNames[0]], { defval: '' });
+    if (!rawRows.length) {
+      return res.status(400).json({ error: 'El archivo de resultados de Microsoft 365 no contiene filas.' });
+    }
+
+    const itemByEmail = new Map(
+      solItems.map(it => [String(it.correo_sugerido || '').trim().toLowerCase(), it])
+    );
+
+    const pickCol = (row, candidates) => {
+      const lowerMap = {};
+      for (const [k, v] of Object.entries(row)) {
+        lowerMap[String(k).trim().toLowerCase()] = v;
+      }
+      for (const c of candidates) {
+        const val = lowerMap[c.toLowerCase()];
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+          return String(val).trim();
+        }
+      }
+      return '';
+    };
+
+    const credenciales = [];
+    for (const r of rawRows) {
+      const correo = pickCol(r, [
+        'nombre de usuario',
+        'user principal name',
+        'username',
+        'user name',
+        'correo',
+        'email'
+      ]).toLowerCase();
+      const password = pickCol(r, [
+        'contraseña',
+        'contrasena',
+        'password',
+        'temporary password',
+        'contraseña temporal',
+        'clave'
+      ]);
+      const displayName = pickCol(r, [
+        'nombre para mostrar',
+        'display name',
+        'nombre completo',
+        'name',
+        'nombre'
+      ]);
+      if (!correo && !displayName) continue;
+
+      const matched = itemByEmail.get(correo);
+      credenciales.push({
+        Nombre_Completo: displayName || (matched ? matched.nombre_completo : ''),
+        Correo_Institucional_M365: correo,
+        Contrasena_Temporal: password || '(Revisar en resultado Microsoft 365)',
+        Cargo: matched ? matched.cargo || '' : '',
+        Establecimiento: sol.establecimiento_nombre || '',
+        Primer_Acceso: 'Cambio de contraseña obligatorio al iniciar sesión en outlook.office.com'
+      });
+    }
+
+    if (!credenciales.length) {
+      return res.status(400).json({
+        error: 'No se reconocieron columnas de Nombre de usuario / Contraseña en el archivo subido. Asegúrese de subir el CSV descargado en el paso final de Microsoft 365.'
+      });
+    }
+
+    // Generar Excel Corporativo CMDS (2 hojas: CREDENCIALES_M365 + INSTRUCCIONES_ACCESO)
+    const wbOut = XLSX.utils.book_new();
+    const wsCred = XLSX.utils.json_to_sheet(credenciales);
+    wsCred['!cols'] = [{ wch: 32 }, { wch: 34 }, { wch: 24 }, { wch: 26 }, { wch: 28 }, { wch: 48 }];
+    XLSX.utils.book_append_sheet(wbOut, wsCred, 'CREDENCIALES_M365');
+
+    const wsInst = XLSX.utils.json_to_sheet([
+      { Instrucciones_Primer_Ingreso: '1. Ingrese a https://outlook.office.com o https://www.office.com desde su navegador.' },
+      { Instrucciones_Primer_Ingreso: '2. Escriba su Correo Institucional (@cmds-salud.cl) y la Contraseña Temporal indicada en la hoja CREDENCIALES_M365.' },
+      { Instrucciones_Primer_Ingreso: '3. Microsoft 365 solicitará crear una nueva contraseña personal y segura al primer inicio de sesión.' },
+      { Instrucciones_Primer_Ingreso: '4. Ante cualquier inconveniente, contactar al Departamento de Informática CMDS (informatica@cmds.cl).' }
+    ]);
+    wsInst['!cols'] = [{ wch: 100 }];
+    XLSX.utils.book_append_sheet(wbOut, wsInst, 'INSTRUCCIONES_ACCESO');
+
+    const excelBuf = XLSX.write(wbOut, { type: 'buffer', bookType: 'xlsx' });
+    const excelFilename = `Credenciales_${sol.codigo_solicitud}_${String(sol.establecimiento_nombre || 'SALUD').replace(/[^a-zA-Z0-9_-]/g, '_')}.xlsx`;
+
+    let mailInfo = null;
+    if (enviarCorreo) {
+      const toList = (destinatarioInput || sol.solicitante_email || '')
+        .split(/[;,]/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      const ccList = ccInput
+        .split(/[;,]/)
+        .map(s => s.trim())
+        .filter(Boolean);
+
+      if (toList.length === 0) {
+        return res.status(400).json({ error: 'Debe ingresar un correo de destinatario (Director) para enviar las credenciales.' });
+      }
+
+      const subject = `[CMDS Informática] Cuentas Microsoft 365 Creadas — ${sol.establecimiento_nombre} (${sol.codigo_solicitud})`;
+      const htmlBody = `
+        <div style="font-family: Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 680px; line-height: 1.5;">
+          <div style="background: #016098; color: #ffffff; padding: 18px 22px; border-radius: 10px 10px 0 0;">
+            <h2 style="margin: 0; font-size: 18px;">Corporación Municipal de Desarrollo Social de Antofagasta</h2>
+            <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">Departamento de Informática — Entrega de Credenciales Microsoft 365</p>
+          </div>
+          <div style="border: 1px solid #e2e8f0; border-top: none; padding: 20px 22px; border-radius: 0 0 10px 10px;">
+            <p>Estimado/a <strong>${sol.solicitante_nombre || 'Director/a'}</strong>:</p>
+            <p>Informamos que se han creado exitosamente <strong>${credenciales.length} cuenta(s) institucional(es) Microsoft 365</strong> correspondientes a la solicitud <strong>${sol.codigo_solicitud}</strong> del establecimiento <strong>${sol.establecimiento_nombre}</strong>.</p>
+            <p>Se adjunta el archivo Excel <strong>${excelFilename}</strong> con el detalle de los correos asignados (<code>@cmds-salud.cl</code>) y sus contraseñas temporales de primer acceso.</p>
+            <div style="background: #f8fafc; border-left: 4px solid #39BABD; padding: 12px 14px; margin: 16px 0; font-size: 13px;">
+              <strong>Indicaciones para los funcionarios:</strong><br/>
+              1. Ingresar a <a href="https://outlook.office.com">outlook.office.com</a> con su correo <code>@cmds-salud.cl</code> y la contraseña temporal.<br/>
+              2. El sistema solicitará cambiar la contraseña obligatoriamente en el primer inicio de sesión.<br/>
+              3. Se recomienda mantener la confidencialidad de este archivo al entregar cada credencial.
+            </div>
+            <p style="font-size: 12px; color: #64748b; margin-top: 20px;">
+              Atentamente,<br/>
+              <strong>Departamento de Informática — CMDS Antofagasta</strong><br/>
+              <em>Enviado automáticamente desde el Sistema de Control de Licencias Microsoft 365 (${remitente})</em>
+            </p>
+          </div>
+        </div>
+      `;
+
+      mailInfo = await sendGraphMailWithAttachment({
+        fromEmail: remitente,
+        toEmails: toList,
+        ccEmails: ccList,
+        subject,
+        htmlBody,
+        attachmentName: excelFilename,
+        attachmentBuffer: excelBuf
+      });
+    }
+
+    // Marcar solicitud como COMPLETADA si corresponde
+    if (marcarCompletada && sol.estado === 'APROBADA_SALUD') {
+      const nowIso = new Date().toISOString();
+      const obsFinal = enviarCorreo
+        ? `Cuentas creadas en M365 y credenciales enviadas por correo a ${mailInfo.to.join(', ')} (${credenciales.length} cuentas)`
+        : `Excel de credenciales generado (${credenciales.length} cuentas)`;
+      if (isPgAvailable() && pool) {
+        await pool.query(
+          `UPDATE solicitudes_cuentas_salud
+           SET estado = 'COMPLETADA', ejecutor_ti_id = $1, ejecutor_ti_nombre = $2, fecha_ejecucion_ti = $3, observacion_ti = $4, updated_at = $3
+           WHERE id = $5`,
+          [req.user.id, req.user.nombre_completo, nowIso, obsFinal, solId]
+        );
+        await pool.query(
+          `UPDATE solicitudes_cuentas_items SET estado_item = 'CREADO_M365', updated_at = $1 WHERE solicitud_id = $2 AND estado_item = 'APROBADO'`,
+          [nowIso, solId]
+        );
+      }
+    }
+
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    await registrarAuditoria(
+      req.user.username,
+      enviarCorreo ? 'ENVIAR_CREDENCIALES_SALUD_M365' : 'GENERAR_EXCEL_CREDENCIALES_SALUD',
+      ip,
+      true,
+      `Solicitud ${sol.codigo_solicitud}: ${credenciales.length} cuenta(s)${mailInfo ? ` enviadas a ${mailInfo.to.join(', ')}` : ''}`
+    );
+
+    res.json({
+      status: 'ok',
+      total_cuentas: credenciales.length,
+      correo_enviado: Boolean(mailInfo),
+      mail_info: mailInfo,
+      excel_filename: excelFilename,
+      excel_base64: excelBuf.toString('base64'),
+      message: mailInfo
+        ? `Correo enviado exitosamente desde ${mailInfo.from} a ${mailInfo.to.join(', ')} con ${credenciales.length} credencial(es) adjuntas y solicitud completada.`
+        : `Excel de credenciales generado con ${credenciales.length} cuenta(s) listo para descargar.`
+    });
+  } catch (err) {
+    console.error('[PROCESAR RESULTADOS M365 ERROR]:', err);
+    res.status(500).json({ error: err.message || 'Error procesando resultados de Microsoft 365.' });
   }
 });
 
