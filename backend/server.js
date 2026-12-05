@@ -4060,7 +4060,7 @@ app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, req
             <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">Departamento de Informática — Entrega de Credenciales Microsoft 365</p>
           </div>
           <div style="border: 1px solid #e2e8f0; border-top: none; padding: 20px 22px; border-radius: 0 0 10px 10px;">
-            <p>Estimado/a <strong>Director/a</strong>:</p>
+            <p>Estimado/a Director/a${sol.solicitante_nombre ? ` <strong>${sol.solicitante_nombre}</strong>` : ''}:</p>
             <p>Informamos que se han creado exitosamente <strong>${credenciales.length} cuenta(s) institucional(es) Microsoft 365</strong> correspondientes a la solicitud <strong>${sol.codigo_solicitud}</strong> del establecimiento <strong>${sol.establecimiento_nombre}</strong>.</p>
             <p>Se adjunta el archivo Excel <strong>${excelFilename}</strong> con el detalle de los correos asignados (<code>@cmds-salud.cl</code>) y sus contraseñas temporales de primer acceso.</p>
             <div style="background: #f8fafc; border-left: 4px solid #39BABD; padding: 12px 14px; margin: 16px 0; font-size: 13px;">
