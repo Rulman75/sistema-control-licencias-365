@@ -90,11 +90,12 @@ export default function SolicitudesSalud() {
   const [obsTi, setObsTi] = useState('');
   const [processingAction, setProcessingAction] = useState(false);
 
-  // Estado Paso Final TI: Subir CSV Resultados M365 y Enviar Correo Automático al Director
-  const [archivoResultadosM365, setArchivoResultadosM365] = useState<File | null>(null);
+  // Estado Paso Final TI: Subir 1 o múltiples CSVs de Resultados M365 y Enviar Correo Automático al Director
+  const [archivosResultadosM365, setArchivosResultadosM365] = useState<File[]>([]);
   const [destinatarioCorreo, setDestinatarioCorreo] = useState('');
   const [ccCorreo, setCcCorreo] = useState('');
   const [sendingResults, setSendingResults] = useState(false);
+  const [modalFeedback, setModalFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const showToast = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
@@ -214,7 +215,8 @@ export default function SolicitudesSalud() {
     setSelectedSol(sol);
     setObsAprobacion(sol.observacion_aprobacion || '');
     setObsTi(sol.observacion_ti || '');
-    setArchivoResultadosM365(null);
+    setArchivosResultadosM365([]);
+    setModalFeedback(null);
     setDestinatarioCorreo(sol.solicitante_email || sol.solicitante_username || '');
     setCcCorreo('');
     const map: Record<number, { estado_item: string; licencia_aprobada: string; correo_sugerido: string }> = {};
@@ -332,18 +334,25 @@ export default function SolicitudesSalud() {
   };
 
   const handleProcesarResultadosM365 = async (enviarCorreo: boolean) => {
-    if (!selectedSol || !archivoResultadosM365) {
-      showToast('err', 'Primero selecciona el archivo CSV de resultados descargado desde Microsoft 365.');
+    setModalFeedback(null);
+    if (!selectedSol || archivosResultadosM365.length === 0) {
+      const msg = 'Primero selecciona uno o más archivos CSV de resultados descargados desde Microsoft 365.';
+      setModalFeedback({ type: 'err', text: msg });
+      showToast('err', msg);
       return;
     }
     if (enviarCorreo && !destinatarioCorreo.trim()) {
-      showToast('err', 'Debes indicar el correo del Director destinatario.');
+      const msg = 'Debes indicar el correo del Director destinatario.';
+      setModalFeedback({ type: 'err', text: msg });
+      showToast('err', msg);
       return;
     }
     setSendingResults(true);
     try {
       const fd = new FormData();
-      fd.append('archivo', archivoResultadosM365);
+      for (const f of archivosResultadosM365) {
+        fd.append('archivos', f);
+      }
       fd.append('enviar_correo', enviarCorreo ? 'true' : 'false');
       fd.append('marcar_completada', enviarCorreo ? 'true' : 'false');
       fd.append('destinatario', destinatarioCorreo.trim());
@@ -353,7 +362,7 @@ export default function SolicitudesSalud() {
         headers: { 'Content-Type': 'multipart/form-data' }
       });
 
-      // Descargar copia local del Excel corporativo generado
+      // Descargar copia local del Excel corporativo unificado
       if (res.data.excel_base64 && res.data.excel_filename) {
         const bytes = Uint8Array.from(atob(res.data.excel_base64), (c) => c.charCodeAt(0));
         const blob = new Blob([bytes], {
@@ -368,13 +377,16 @@ export default function SolicitudesSalud() {
         a.remove();
       }
 
+      setModalFeedback({ type: 'ok', text: res.data.message });
       showToast('ok', res.data.message);
       if (enviarCorreo) {
         setSelectedSol(null);
         await cargarSolicitudes();
       }
     } catch (err: any) {
-      showToast('err', err.response?.data?.error || 'Error procesando el CSV de resultados de Microsoft 365.');
+      const errMsg = err.response?.data?.error || 'Error procesando los CSV de resultados de Microsoft 365.';
+      setModalFeedback({ type: 'err', text: errMsg });
+      showToast('err', errMsg);
     } finally {
       setSendingResults(false);
     }
@@ -1241,24 +1253,59 @@ export default function SolicitudesSalud() {
                         )}
                       </div>
 
-                      {/* Paso Final TI: Subir CSV Resultados de Microsoft 365 -> Excel Corporativo + Envío Automático desde informatica@cmds.cl */}
+                      {/* Paso Final TI: Subir 1 o varios CSV Resultados de Microsoft 365 (E3 + E1 + Basic) -> Une en 1 Excel + Envío Automático desde informatica@cmds.cl */}
                       <div className="pt-3 border-t border-blue-200 space-y-2.5">
                         <div className="text-xs font-extrabold text-[#016098] flex items-center justify-between flex-wrap gap-1">
-                          <span>3. Entrega de Credenciales al Director (subir CSV "Descargar resultados" de M365)</span>
+                          <span>
+                            3. Entrega de Credenciales al Director (puedes subir varios CSV de resultados M365 y el sistema los une en 1 solo Excel)
+                          </span>
                           <span className="text-[10px] font-mono bg-white px-2 py-0.5 rounded border border-blue-200 text-slate-600">
                             Remitente: informatica@cmds.cl
                           </span>
                         </div>
+
+                        {modalFeedback && (
+                          <div
+                            className={`p-3 rounded-xl text-xs font-bold border flex items-start justify-between gap-2 ${
+                              modalFeedback.type === 'ok'
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                : 'bg-rose-50 border-rose-300 text-rose-800'
+                            }`}
+                          >
+                            <span>{modalFeedback.text}</span>
+                            <button
+                              type="button"
+                              onClick={() => setModalFeedback(null)}
+                              className="underline shrink-0 cursor-pointer"
+                            >
+                              Cerrar
+                            </button>
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                           <label className="px-3 py-2 rounded-xl bg-white hover:bg-blue-100/60 border border-blue-300 text-xs font-bold text-[#016098] inline-flex items-center gap-1.5 cursor-pointer truncate">
                             <Upload className="w-3.5 h-3.5 shrink-0" />
                             <span className="truncate">
-                              {archivoResultadosM365 ? archivoResultadosM365.name : 'Seleccionar CSV resultados M365'}
+                              {archivosResultadosM365.length > 0
+                                ? `+ Agregar más CSV (${archivosResultadosM365.length} cargado${archivosResultadosM365.length === 1 ? '' : 's'})`
+                                : 'Seleccionar CSV(s) resultados M365'}
                             </span>
                             <input
                               type="file"
+                              multiple
                               accept=".csv,.xlsx,.xls"
-                              onChange={(e) => setArchivoResultadosM365(e.target.files?.[0] || null)}
+                              onChange={(e) => {
+                                const picked = Array.from(e.target.files || []);
+                                if (picked.length > 0) {
+                                  setArchivosResultadosM365((prev) => {
+                                    const existingNames = new Set(prev.map((f) => f.name));
+                                    const uniqueNew = picked.filter((f) => !existingNames.has(f.name));
+                                    return [...prev, ...uniqueNew];
+                                  });
+                                }
+                                e.target.value = '';
+                              }}
                               className="hidden"
                             />
                           </label>
@@ -1277,28 +1324,53 @@ export default function SolicitudesSalud() {
                             className="rounded-xl border border-blue-300 bg-white px-3 py-2 text-xs"
                           />
                         </div>
+
+                        {archivosResultadosM365.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {archivosResultadosM365.map((f, fIdx) => (
+                              <span
+                                key={`${f.name}-${fIdx}`}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-blue-200 text-[11px] font-semibold text-slate-700"
+                              >
+                                <FileSpreadsheet className="w-3 h-3 text-[#016098]" />
+                                <span className="max-w-[220px] truncate">{f.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setArchivosResultadosM365((prev) => prev.filter((_, i) => i !== fIdx))
+                                  }
+                                  className="text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
+                                  title="Quitar archivo"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
-                            disabled={sendingResults || !archivoResultadosM365}
+                            disabled={sendingResults || archivosResultadosM365.length === 0}
                             onClick={() => handleProcesarResultadosM365(true)}
                             className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-50"
                           >
                             <Send className="w-3.5 h-3.5" />
                             <span>
                               {sendingResults
-                                ? 'Enviando correo...'
-                                : 'Enviar Excel con Credenciales al Director y Completar'}
+                                ? 'Uniendo y enviando correo...'
+                                : 'Unir CSVs, Enviar Correo al Director y Completar'}
                             </span>
                           </button>
                           <button
                             type="button"
-                            disabled={sendingResults || !archivoResultadosM365}
+                            disabled={sendingResults || archivosResultadosM365.length === 0}
                             onClick={() => handleProcesarResultadosM365(false)}
                             className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <Download className="w-3.5 h-3.5" />
-                            <span>Solo Generar y Descargar Excel</span>
+                            <span>Solo Unir y Descargar Excel (Vista previa)</span>
                           </button>
                         </div>
                       </div>

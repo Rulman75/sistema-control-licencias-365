@@ -3797,12 +3797,13 @@ app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAd
   }
 });
 
-// Procesar CSV de resultados descargado de Microsoft 365, generar Excel corporativo y enviar por correo al Director
-app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, requireSystemAdmin, upload.single('archivo'), async (req, res) => {
+// Procesar 1 o múltiples CSVs de resultados descargados de Microsoft 365 (ej. E3 + E1 + Basic), unirlos en 1 solo Excel corporativo y enviar por correo al Director
+app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, requireSystemAdmin, upload.array('archivos', 10), async (req, res) => {
   try {
     const solId = Number(req.params.id);
-    if (!req.file) {
-      return res.status(400).json({ error: 'Debe adjuntar el archivo CSV de resultados descargado desde Microsoft 365.' });
+    const files = Array.isArray(req.files) ? req.files : req.file ? [req.file] : [];
+    if (files.length === 0) {
+      return res.status(400).json({ error: 'Debe adjuntar al menos un archivo CSV de resultados descargado desde Microsoft 365.' });
     }
 
     const enviarCorreo = String(req.body.enviar_correo || 'false').toLowerCase() === 'true';
@@ -3827,21 +3828,22 @@ app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, req
       solItems = (store.solicitudes_cuentas_items || []).filter(i => i.solicitud_id === solId);
     }
 
-    // Leer CSV/Excel descargado de Microsoft 365 (soporta UTF-8 con BOM y Windows-1252)
-    const wbIn = XLSX.read(req.file.buffer, { type: 'buffer', codepage: 65001 });
-    const rawRows = XLSX.utils.sheet_to_json(wbIn.Sheets[wbIn.SheetNames[0]], { defval: '' });
-    if (!rawRows.length) {
-      return res.status(400).json({ error: 'El archivo de resultados de Microsoft 365 no contiene filas.' });
-    }
-
     const itemByEmail = new Map(
       solItems.map(it => [String(it.correo_sugerido || '').trim().toLowerCase(), it])
     );
 
+    const LIC_NAMES = {
+      O365_E3: 'Office 365 E3',
+      O365_E1: 'Office 365 E1',
+      M365_BUSINESS_BASIC: 'M365 Business Basic',
+      M365_BUS_BASIC: 'M365 Business Basic'
+    };
+
     const pickCol = (row, candidates) => {
       const lowerMap = {};
       for (const [k, v] of Object.entries(row)) {
-        lowerMap[String(k).trim().toLowerCase()] = v;
+        const normKey = String(k).replace(/^\uFEFF/, '').trim().toLowerCase();
+        lowerMap[normKey] = v;
       }
       for (const c of candidates) {
         const val = lowerMap[c.toLowerCase()];
@@ -3849,57 +3851,82 @@ app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, req
           return String(val).trim();
         }
       }
+      // Fallback por coincidencia parcial (ej. "Nombre de usuario (UPN)" o "Contraseña generada")
+      for (const [k, v] of Object.entries(lowerMap)) {
+        if (v === undefined || v === null || String(v).trim() === '') continue;
+        for (const c of candidates) {
+          if (k.includes(c.toLowerCase())) return String(v).trim();
+        }
+      }
       return '';
     };
 
     const credenciales = [];
-    for (const r of rawRows) {
-      const correo = pickCol(r, [
-        'nombre de usuario',
-        'user principal name',
-        'username',
-        'user name',
-        'correo',
-        'email'
-      ]).toLowerCase();
-      const password = pickCol(r, [
-        'contraseña',
-        'contrasena',
-        'password',
-        'temporary password',
-        'contraseña temporal',
-        'clave'
-      ]);
-      const displayName = pickCol(r, [
-        'nombre para mostrar',
-        'display name',
-        'nombre completo',
-        'name',
-        'nombre'
-      ]);
-      if (!correo && !displayName) continue;
+    const seenEmails = new Set();
+    const detectedHeaders = [];
 
-      const matched = itemByEmail.get(correo);
-      credenciales.push({
-        Nombre_Completo: displayName || (matched ? matched.nombre_completo : ''),
-        Correo_Institucional_M365: correo,
-        Contrasena_Temporal: password || '(Revisar en resultado Microsoft 365)',
-        Cargo: matched ? matched.cargo || '' : '',
-        Establecimiento: sol.establecimiento_nombre || '',
-        Primer_Acceso: 'Cambio de contraseña obligatorio al iniciar sesión en outlook.office.com'
-      });
+    for (const file of files) {
+      const wbIn = XLSX.read(file.buffer, { type: 'buffer', codepage: 65001 });
+      const rawRows = XLSX.utils.sheet_to_json(wbIn.Sheets[wbIn.SheetNames[0]], { defval: '' });
+      if (rawRows.length > 0) {
+        detectedHeaders.push(`${file.originalname}: [${Object.keys(rawRows[0]).join(', ')}]`);
+      }
+
+      for (const r of rawRows) {
+        const correo = pickCol(r, [
+          'nombre de usuario',
+          'user principal name',
+          'username',
+          'user name',
+          'correo electrónico',
+          'correo electronico',
+          'correo',
+          'email',
+          'upn'
+        ]).toLowerCase();
+        const password = pickCol(r, [
+          'contraseña',
+          'contrasena',
+          'password',
+          'temporary password',
+          'contraseña temporal',
+          'clave'
+        ]);
+        const displayName = pickCol(r, [
+          'nombre para mostrar',
+          'display name',
+          'nombre completo',
+          'name',
+          'nombre'
+        ]);
+        if (!correo && !displayName) continue;
+        if (correo && seenEmails.has(correo)) continue;
+        if (correo) seenEmails.add(correo);
+
+        const matched = itemByEmail.get(correo);
+        const licCode = matched ? matched.licencia_aprobada || '' : '';
+        credenciales.push({
+          Nombre_Completo: displayName || (matched ? matched.nombre_completo : ''),
+          Correo_Institucional_M365: correo,
+          Contrasena_Temporal: password || '(Revisar en resultado Microsoft 365)',
+          Licencia_Asignada: LIC_NAMES[licCode] || '',
+          Cargo: matched ? matched.cargo || '' : '',
+          Establecimiento: sol.establecimiento_nombre || '',
+          Primer_Acceso: 'Cambio de contraseña obligatorio al iniciar sesión en outlook.office.com'
+        });
+      }
     }
 
     if (!credenciales.length) {
       return res.status(400).json({
-        error: 'No se reconocieron columnas de Nombre de usuario / Contraseña en el archivo subido. Asegúrese de subir el CSV descargado en el paso final de Microsoft 365.'
+        error: `No se reconocieron columnas de Nombre de usuario / Contraseña en los archivos subidos. Columnas detectadas: ${detectedHeaders.join(' | ') || '(vacío)'}`
       });
     }
 
-    // Generar Excel Corporativo CMDS (2 hojas: CREDENCIALES_M365 + INSTRUCCIONES_ACCESO)
+    // Generar Excel Corporativo CMDS unificado (2 hojas: CREDENCIALES_M365 + INSTRUCCIONES_ACCESO)
     const wbOut = XLSX.utils.book_new();
     const wsCred = XLSX.utils.json_to_sheet(credenciales);
-    wsCred['!cols'] = [{ wch: 32 }, { wch: 34 }, { wch: 24 }, { wch: 26 }, { wch: 28 }, { wch: 48 }];
+    wsCred['!cols'] = [{ wch: 32 }, { wch: 34 }, { wch: 24 }, { wch: 22 }, { wch: 26 }, { wch: 28 }, { wch: 48 }];
     XLSX.utils.book_append_sheet(wbOut, wsCred, 'CREDENCIALES_M365');
 
     const wsInst = XLSX.utils.json_to_sheet([
