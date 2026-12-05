@@ -3839,22 +3839,118 @@ app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, req
       M365_BUS_BASIC: 'M365 Business Basic'
     };
 
-    const pickCol = (row, candidates) => {
+    const parseDelimitedCsvBuffer = (buf) => {
+      let text = '';
+      if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+        text = buf.slice(3).toString('utf8');
+      } else {
+        const asUtf8 = buf.toString('utf8');
+        text = asUtf8.includes('\uFFFD') ? buf.toString('latin1') : asUtf8;
+      }
+      const firstNewline = text.indexOf('\n');
+      const headerLine = (firstNewline >= 0 ? text.slice(0, firstNewline) : text).replace(/\r/g, '');
+      const semiCount = (headerLine.match(/;/g) || []).length;
+      const commaCount = (headerLine.match(/,/g) || []).length;
+      const delim = semiCount > commaCount ? ';' : ',';
+
+      const rows = [];
+      let row = [];
+      let field = '';
+      let inQuotes = false;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inQuotes) {
+          if (ch === '"') {
+            if (text[i + 1] === '"') {
+              field += '"';
+              i++;
+            } else {
+              inQuotes = false;
+            }
+          } else {
+            field += ch;
+          }
+        } else if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === delim) {
+          row.push(field);
+          field = '';
+        } else if (ch === '\r') {
+          // ignore
+        } else if (ch === '\n') {
+          row.push(field);
+          if (row.some(c => c.trim() !== '')) rows.push(row);
+          row = [];
+          field = '';
+        } else {
+          field += ch;
+        }
+      }
+      if (field.length > 0 || row.length > 0) {
+        row.push(field);
+        if (row.some(c => c.trim() !== '')) rows.push(row);
+      }
+      if (rows.length < 2) return [];
+      const parseSingleLine = (lineStr, d) => {
+        const out = [];
+        let f = '';
+        let inQ = false;
+        for (let i = 0; i < lineStr.length; i++) {
+          const ch = lineStr[i];
+          if (inQ) {
+            if (ch === '"') {
+              if (lineStr[i + 1] === '"') {
+                f += '"';
+                i++;
+              } else {
+                inQ = false;
+              }
+            } else {
+              f += ch;
+            }
+          } else if (ch === '"') {
+            inQ = true;
+          } else if (ch === d) {
+            out.push(f);
+            f = '';
+          } else {
+            f += ch;
+          }
+        }
+        out.push(f);
+        return out;
+      };
+
+      const headers = rows[0].map(h => String(h || '').replace(/^\uFEFF/, '').trim());
+      return rows.slice(1).map(rawCols => {
+        let cols = rawCols;
+        // Si Excel en español envolvió toda la fila en comillas externas ("A,B,C,""D"""), re-parsear la columna 0
+        if (cols.length >= 1 && (!cols[1] || cols[1].trim() === '') && cols[0] && cols[0].includes(delim)) {
+          cols = parseSingleLine(cols[0], delim);
+        }
+        const obj = {};
+        headers.forEach((h, idx) => {
+          if (h) obj[h] = cols[idx] !== undefined ? String(cols[idx]).trim() : '';
+        });
+        return obj;
+      });
+    };
+
+    const pickCol = (row, exactCandidates, partialCandidates = []) => {
       const lowerMap = {};
       for (const [k, v] of Object.entries(row)) {
         const normKey = String(k).replace(/^\uFEFF/, '').trim().toLowerCase();
         lowerMap[normKey] = v;
       }
-      for (const c of candidates) {
+      for (const c of exactCandidates) {
         const val = lowerMap[c.toLowerCase()];
         if (val !== undefined && val !== null && String(val).trim() !== '') {
           return String(val).trim();
         }
       }
-      // Fallback por coincidencia parcial (ej. "Nombre de usuario (UPN)" o "Contraseña generada")
       for (const [k, v] of Object.entries(lowerMap)) {
         if (v === undefined || v === null || String(v).trim() === '') continue;
-        for (const c of candidates) {
+        for (const c of partialCandidates) {
           if (k.includes(c.toLowerCase())) return String(v).trim();
         }
       }
@@ -3866,39 +3962,39 @@ app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, req
     const detectedHeaders = [];
 
     for (const file of files) {
-      const wbIn = XLSX.read(file.buffer, { type: 'buffer', codepage: 65001 });
-      const rawRows = XLSX.utils.sheet_to_json(wbIn.Sheets[wbIn.SheetNames[0]], { defval: '' });
+      const isExcelBin = /\.(xlsx|xls)$/i.test(file.originalname || '');
+      let rawRows = [];
+      if (isExcelBin) {
+        const wbIn = XLSX.read(file.buffer, { type: 'buffer' });
+        rawRows = XLSX.utils.sheet_to_json(wbIn.Sheets[wbIn.SheetNames[0]], { defval: '' });
+      } else {
+        rawRows = parseDelimitedCsvBuffer(file.buffer);
+      }
       if (rawRows.length > 0) {
         detectedHeaders.push(`${file.originalname}: [${Object.keys(rawRows[0]).join(', ')}]`);
       }
 
       for (const r of rawRows) {
-        const correo = pickCol(r, [
-          'nombre de usuario',
-          'user principal name',
-          'username',
-          'user name',
-          'correo electrónico',
-          'correo electronico',
-          'correo',
-          'email',
-          'upn'
-        ]).toLowerCase();
-        const password = pickCol(r, [
-          'contraseña',
-          'contrasena',
-          'password',
-          'temporary password',
-          'contraseña temporal',
-          'clave'
-        ]);
-        const displayName = pickCol(r, [
-          'nombre para mostrar',
-          'display name',
-          'nombre completo',
-          'name',
-          'nombre'
-        ]);
+        const correo = pickCol(
+          r,
+          ['nombre de usuario', 'user principal name', 'username', 'user name', 'correo electrónico', 'correo electronico', 'correo', 'email', 'upn'],
+          ['usuario', 'principal name', 'email']
+        ).toLowerCase();
+        const password = pickCol(
+          r,
+          ['contraseña', 'contrasena', 'password', 'temporary password', 'contraseña temporal', 'clave'],
+          ['contrase', 'password', 'clave']
+        );
+        const displayName = pickCol(
+          r,
+          ['nombre para mostrar', 'display name', 'nombre completo'],
+          ['para mostrar', 'display name']
+        );
+        const licM365 = pickCol(
+          r,
+          ['licencias', 'licenses', 'licencia', 'license'],
+          ['licenc']
+        );
         if (!correo && !displayName) continue;
         if (correo && seenEmails.has(correo)) continue;
         if (correo) seenEmails.add(correo);
@@ -3909,7 +4005,7 @@ app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, req
           Nombre_Completo: displayName || (matched ? matched.nombre_completo : ''),
           Correo_Institucional_M365: correo,
           Contrasena_Temporal: password || '(Revisar en resultado Microsoft 365)',
-          Licencia_Asignada: LIC_NAMES[licCode] || '',
+          Licencia_Asignada: licM365 || LIC_NAMES[licCode] || '',
           Cargo: matched ? matched.cargo || '' : '',
           Establecimiento: sol.establecimiento_nombre || '',
           Primer_Acceso: 'Cambio de contraseña obligatorio al iniciar sesión en outlook.office.com'
