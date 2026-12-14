@@ -16,7 +16,8 @@ import {
   AlertTriangle,
   Building2,
   Send,
-  ShieldCheck
+  ShieldCheck,
+  Bell
 } from 'lucide-react';
 import { api, UserSession } from '../api';
 
@@ -96,6 +97,16 @@ export default function SolicitudesSalud() {
   const [ccCorreo, setCcCorreo] = useState('');
   const [sendingResults, setSendingResults] = useState(false);
   const [modalFeedback, setModalFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Modal Configuración de Notificaciones Automáticas por Correo (solo TI / ADMIN_SISTEMA)
+  const [showNotifModal, setShowNotifModal] = useState(false);
+  const [notifConfig, setNotifConfig] = useState({
+    correos_aprobadores_salud: '',
+    correos_ti: '',
+    notificar_nueva_solicitud: true,
+    notificar_resolucion_salud: true
+  });
+  const [savingNotif, setSavingNotif] = useState(false);
 
   const showToast = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
@@ -392,6 +403,37 @@ export default function SolicitudesSalud() {
     }
   };
 
+  const abrirModalNotificaciones = async () => {
+    try {
+      const res = await api.get('/solicitudes-salud/notificaciones-config');
+      if (res.data?.config) {
+        setNotifConfig({
+          correos_aprobadores_salud: res.data.config.correos_aprobadores_salud || '',
+          correos_ti: res.data.config.correos_ti || '',
+          notificar_nueva_solicitud: res.data.config.notificar_nueva_solicitud !== false,
+          notificar_resolucion_salud: res.data.config.notificar_resolucion_salud !== false
+        });
+      }
+      setShowNotifModal(true);
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error cargando configuración de notificaciones.');
+    }
+  };
+
+  const handleGuardarNotifConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingNotif(true);
+    try {
+      const res = await api.put('/solicitudes-salud/notificaciones-config', notifConfig);
+      showToast('ok', res.data.message || 'Notificaciones guardadas.');
+      setShowNotifModal(false);
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error guardando configuración de notificaciones.');
+    } finally {
+      setSavingNotif(false);
+    }
+  };
+
   const getEstadoBadge = (estado: string) => {
     switch (estado) {
       case 'PENDIENTE_APROBACION':
@@ -472,6 +514,17 @@ export default function SolicitudesSalud() {
             >
               <UserPlus className="w-4 h-4" />
               <span>Nueva Solicitud (Manual / Excel)</span>
+            </button>
+          )}
+          {permisos.puede_exportar_ti && (
+            <button
+              type="button"
+              onClick={abrirModalNotificaciones}
+              className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              title="Configurar correos automáticos de notificación para Dirección de Salud y TI"
+            >
+              <Bell className="w-3.5 h-3.5 text-[#016098]" />
+              <span>Notificaciones</span>
             </button>
           )}
         </div>
@@ -1554,6 +1607,102 @@ export default function SolicitudesSalud() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL CONFIGURACIÓN DE NOTIFICACIONES AUTOMÁTICAS POR CORREO
+      ===================================================================== */}
+      {showNotifModal && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200">
+            <div className="px-6 py-4 bg-[#016098] text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-[#39BABD]" />
+                <h3 className="font-bold text-sm">Configurar Notificaciones por Correo (Salud)</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNotifModal(false)}
+                className="text-blue-100 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleGuardarNotifConfig} className="p-6 space-y-4 text-xs">
+              <p className="text-slate-600">
+                Los avisos se envían automáticamente desde <strong>informatica@cmds.cl</strong> vía Microsoft Graph. Puedes ingresar uno o varios correos separados por coma.
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifConfig.notificar_nueva_solicitud}
+                    onChange={(e) =>
+                      setNotifConfig({ ...notifConfig, notificar_nueva_solicitud: e.target.checked })
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  <span>Notificar al crearse una nueva solicitud de un Director (Dirección de Salud)</span>
+                </label>
+                <textarea
+                  rows={2}
+                  value={notifConfig.correos_aprobadores_salud}
+                  onChange={(e) =>
+                    setNotifConfig({ ...notifConfig, correos_aprobadores_salud: e.target.value })
+                  }
+                  placeholder="Ej: aprobador1@cmds-salud.cl, aprobador2@cmds-salud.cl"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifConfig.notificar_resolucion_salud}
+                    onChange={(e) =>
+                      setNotifConfig({ ...notifConfig, notificar_resolucion_salud: e.target.checked })
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  <span>Notificar al Director solicitante y a TI cuando Dirección de Salud apruebe o rechace</span>
+                </label>
+                <label className="block text-[11px] font-bold text-slate-600">
+                  Correos del Departamento de TI a notificar:
+                </label>
+                <textarea
+                  rows={2}
+                  value={notifConfig.correos_ti}
+                  onChange={(e) => setNotifConfig({ ...notifConfig, correos_ti: e.target.value })}
+                  placeholder="Ej: rhormazabal@cmds.cl, informatica@cmds.cl"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
+                />
+                <p className="text-[11px] text-slate-500">
+                  El Director solicitante recibe el aviso automáticamente en su correo registrado en la solicitud.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowNotifModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingNotif}
+                  className="px-4 py-2 rounded-xl bg-[#016098] hover:bg-[#024a8d] text-white font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {savingNotif ? 'Guardando...' : 'Guardar Configuración'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

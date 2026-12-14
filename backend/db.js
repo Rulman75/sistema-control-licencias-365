@@ -669,6 +669,15 @@ async function initDatabase() {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS config_notificaciones_salud (
+          id INTEGER PRIMARY KEY DEFAULT 1,
+          correos_aprobadores_salud TEXT DEFAULT '',
+          correos_ti TEXT DEFAULT '',
+          notificar_nueva_solicitud BOOLEAN DEFAULT TRUE,
+          notificar_resolucion_salud BOOLEAN DEFAULT TRUE,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
       `);
 
       // Poblar tablas si están vacías

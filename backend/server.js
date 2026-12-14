@@ -3030,6 +3030,100 @@ function csvEscapeField(val) {
   return s;
 }
 
+function parseEmailList(raw) {
+  return String(raw || '')
+    .split(/[;,\s]+/)
+    .map(s => s.trim().toLowerCase())
+    .filter(s => s.includes('@'));
+}
+
+async function getNotifSaludConfig() {
+  const pool = getPool();
+  if (isPgAvailable() && pool) {
+    try {
+      const r = await pool.query('SELECT * FROM config_notificaciones_salud WHERE id = 1');
+      if (r.rowCount > 0) return r.rows[0];
+    } catch {}
+  } else {
+    const store = readLocalStore();
+    if (store.config_notificaciones_salud) return store.config_notificaciones_salud;
+  }
+  return {
+    id: 1,
+    correos_aprobadores_salud: '',
+    correos_ti: 'rhormazabal@cmds.cl, informatica@cmds.cl',
+    notificar_nueva_solicitud: true,
+    notificar_resolucion_salud: true
+  };
+}
+
+app.get('/api/solicitudes-salud/notificaciones-config', requireAuth, async (req, res) => {
+  try {
+    if (req.user.rol_acceso !== 'ADMIN_SISTEMA' && !canApproveSolicitudSalud(req.user)) {
+      return res.status(403).json({ error: 'No autorizado.' });
+    }
+    const config = await getNotifSaludConfig();
+    res.json({ config });
+  } catch (err) {
+    res.status(500).json({ error: 'Error cargando configuración de notificaciones.' });
+  }
+});
+
+app.put('/api/solicitudes-salud/notificaciones-config', requireAuth, requireSystemAdmin, async (req, res) => {
+  try {
+    const {
+      correos_aprobadores_salud = '',
+      correos_ti = '',
+      notificar_nueva_solicitud = true,
+      notificar_resolucion_salud = true
+    } = req.body;
+    const cleanAprob = parseEmailList(correos_aprobadores_salud).join(', ');
+    const cleanTi = parseEmailList(correos_ti).join(', ');
+    const nowIso = new Date().toISOString();
+    const pool = getPool();
+
+    if (isPgAvailable() && pool) {
+      await pool.query(
+        `INSERT INTO config_notificaciones_salud
+         (id, correos_aprobadores_salud, correos_ti, notificar_nueva_solicitud, notificar_resolucion_salud, updated_at)
+         VALUES (1, $1, $2, $3, $4, $5)
+         ON CONFLICT (id) DO UPDATE SET
+           correos_aprobadores_salud = EXCLUDED.correos_aprobadores_salud,
+           correos_ti = EXCLUDED.correos_ti,
+           notificar_nueva_solicitud = EXCLUDED.notificar_nueva_solicitud,
+           notificar_resolucion_salud = EXCLUDED.notificar_resolucion_salud,
+           updated_at = EXCLUDED.updated_at`,
+        [cleanAprob, cleanTi, Boolean(notificar_nueva_solicitud), Boolean(notificar_resolucion_salud), nowIso]
+      );
+    } else {
+      const store = readLocalStore();
+      store.config_notificaciones_salud = {
+        id: 1,
+        correos_aprobadores_salud: cleanAprob,
+        correos_ti: cleanTi,
+        notificar_nueva_solicitud: Boolean(notificar_nueva_solicitud),
+        notificar_resolucion_salud: Boolean(notificar_resolucion_salud),
+        updated_at: nowIso
+      };
+      writeLocalStore(store);
+    }
+
+    res.json({
+      status: 'ok',
+      config: {
+        correos_aprobadores_salud: cleanAprob,
+        correos_ti: cleanTi,
+        notificar_nueva_solicitud: Boolean(notificar_nueva_solicitud),
+        notificar_resolucion_salud: Boolean(notificar_resolucion_salud)
+      },
+      message: 'Configuración de notificaciones por correo guardada correctamente.'
+    });
+  } catch (err) {
+    console.error('[PUT NOTIF SALUD CONFIG ERROR]:', err);
+    res.status(500).json({ error: 'Error guardando configuración de notificaciones.' });
+  }
+});
+
 app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
   try {
     const state = await getFullState();
@@ -3524,6 +3618,38 @@ app.post('/api/solicitudes-salud', requireAuth, async (req, res) => {
       `Solicitud ${createdSol.codigo_solicitud} (${estObj.nombre}) con ${preparedItems.length} cuenta(s)`
     );
 
+    // Notificación automática en segundo plano a Dirección de Salud (destinatarios configurables)
+    getNotifSaludConfig()
+      .then(cfg => {
+        const destAprob = parseEmailList(cfg.correos_aprobadores_salud);
+        if (!cfg.notificar_nueva_solicitud || destAprob.length === 0) return;
+        const subject = `[CMDS Salud] Nueva Solicitud de Cuentas M365 — ${estObj.nombre} (${createdSol.codigo_solicitud})`;
+        const htmlBody = `
+          <div style="font-family: Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 660px; line-height: 1.5;">
+            <div style="background: #016098; color: #ffffff; padding: 16px 20px; border-radius: 10px 10px 0 0;">
+              <h2 style="margin: 0; font-size: 17px;">Nueva Solicitud de Creación de Cuentas Salud</h2>
+              <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">Sistema de Control de Licencias Microsoft 365 — CMDS Antofagasta</p>
+            </div>
+            <div style="border: 1px solid #e2e8f0; border-top: none; padding: 18px 20px; border-radius: 0 0 10px 10px;">
+              <p>Se ha ingresado una nueva solicitud pendiente de revisión y aprobación por <strong>Dirección de Salud</strong>:</p>
+              <ul style="background: #f8fafc; padding: 12px 24px; border-radius: 8px; border: 1px solid #e2e8f0; font-size: 13px;">
+                <li><strong>Código:</strong> ${createdSol.codigo_solicitud}</li>
+                <li><strong>Establecimiento:</strong> ${estObj.nombre}</li>
+                <li><strong>Solicitado por:</strong> ${req.user.nombre_completo} (${req.user.username})</li>
+                <li><strong>Cantidad de funcionarios:</strong> ${preparedItems.length} cuenta(s)</li>
+                ${createdSol.observacion_solicitante ? `<li><strong>Observación:</strong> ${createdSol.observacion_solicitante}</li>` : ''}
+              </ul>
+              <p style="font-size: 13px;">Ingrese a la plataforma en <strong>Solicitudes Cuentas Salud</strong> para revisar y aprobar o rechazar este requerimiento.</p>
+            </div>
+          </div>`;
+        return sendGraphMailWithAttachment({
+          toEmails: destAprob,
+          subject,
+          htmlBody
+        });
+      })
+      .catch(mailErr => console.warn('[NOTIF NUEVA SOLICITUD SALUD ERROR]:', mailErr.message));
+
     res.status(201).json({
       status: 'ok',
       solicitud: createdSol,
@@ -3557,6 +3683,10 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
       }
     }
 
+    let solReviewed = null;
+    let totalAprobItems = 0;
+    let totalRechItems = 0;
+
     if (isPgAvailable() && pool) {
       const client = await pool.connect();
       try {
@@ -3570,6 +3700,7 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
           await client.query('ROLLBACK');
           return res.status(400).json({ error: 'Esta solicitud ya fue completada por TI y no puede modificarse.' });
         }
+        solReviewed = check.rows[0];
 
         await client.query(
           `UPDATE solicitudes_cuentas_salud
@@ -3587,6 +3718,8 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
               : rev && rev.estado_item === 'RECHAZADO'
               ? 'RECHAZADO'
               : 'APROBADO';
+          if (itemEstado === 'APROBADO') totalAprobItems++;
+          else totalRechItems++;
           const correoFinal = rev && rev.correo_sugerido ? String(rev.correo_sugerido).trim().toLowerCase() : it.correo_sugerido;
 
           await client.query(
@@ -3607,6 +3740,7 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
       const store = readLocalStore();
       const sol = (store.solicitudes_cuentas_salud || []).find(s => s.id === solId);
       if (!sol) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      solReviewed = sol;
       sol.estado = nuevoEstado;
       sol.aprobador_id = req.user.id;
       sol.aprobador_nombre = req.user.nombre_completo;
@@ -3621,6 +3755,8 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
             : rev && rev.estado_item === 'RECHAZADO'
             ? 'RECHAZADO'
             : 'APROBADO';
+        if (it.estado_item === 'APROBADO') totalAprobItems++;
+        else totalRechItems++;
         if (rev && rev.licencia_aprobada) it.licencia_aprobada = normalizeLicenciaSalud(rev.licencia_aprobada);
         if (rev && rev.correo_sugerido) it.correo_sugerido = String(rev.correo_sugerido).trim().toLowerCase();
         it.updated_at = nowIso;
@@ -3636,6 +3772,79 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
       true,
       `Solicitud #${solId} marcada como ${nuevoEstado}`
     );
+
+    // Notificación automática en segundo plano al Director solicitante Y al Departamento de TI
+    if (solReviewed) {
+      getNotifSaludConfig()
+        .then(async cfg => {
+          if (!cfg.notificar_resolucion_salud) return;
+          const esAprobada = accionUpper === 'APROBAR';
+          const badgeColor = esAprobada ? '#059669' : '#e11d48';
+          const estadoTexto = esAprobada ? 'APROBADA por Dirección de Salud' : 'RECHAZADA por Dirección de Salud';
+          const obsTexto = String(observacion_aprobacion || '').trim();
+
+          // 1) Correo al Director solicitante
+          const dirEmail = parseEmailList(solReviewed.solicitante_email || solReviewed.solicitante_username);
+          if (dirEmail.length > 0) {
+            await sendGraphMailWithAttachment({
+              toEmails: dirEmail,
+              subject: `[CMDS Salud] Solicitud ${solReviewed.codigo_solicitud} ${esAprobada ? 'APROBADA' : 'RECHAZADA'} — ${solReviewed.establecimiento_nombre}`,
+              htmlBody: `
+                <div style="font-family: Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 660px; line-height: 1.5;">
+                  <div style="background: ${badgeColor}; color: #ffffff; padding: 16px 20px; border-radius: 10px 10px 0 0;">
+                    <h2 style="margin: 0; font-size: 17px;">Solicitud ${estadoTexto}</h2>
+                    <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.95;">${solReviewed.codigo_solicitud} — ${solReviewed.establecimiento_nombre}</p>
+                  </div>
+                  <div style="border: 1px solid #e2e8f0; border-top: none; padding: 18px 20px; border-radius: 0 0 10px 10px;">
+                    <p>Estimado/a Director/a${solReviewed.solicitante_nombre ? ` <strong>${solReviewed.solicitante_nombre}</strong>` : ''}:</p>
+                    <p>Informamos que su solicitud de creación de cuentas <strong>${solReviewed.codigo_solicitud}</strong> ha sido <strong>${estadoTexto}</strong> por <strong>${req.user.nombre_completo}</strong>.</p>
+                    <ul style="background: #f8fafc; padding: 12px 24px; border-radius: 8px; border: 1px solid #e2e8f0; font-size: 13px;">
+                      <li><strong>Cuentas aprobadas:</strong> ${totalAprobItems}</li>
+                      ${totalRechItems > 0 ? `<li><strong>Cuentas rechazadas:</strong> ${totalRechItems}</li>` : ''}
+                      ${obsTexto ? `<li><strong>Observación de Dirección de Salud:</strong> ${obsTexto}</li>` : ''}
+                    </ul>
+                    <p style="font-size: 13px;">${
+                      esAprobada
+                        ? 'Su solicitud ya fue derivada automáticamente al <strong>Departamento de Informática (TI)</strong> para la creación de las cuentas y entrega de credenciales.'
+                        : 'Si requiere reingresar la solicitud con correcciones, puede hacerlo desde la plataforma.'
+                    }</p>
+                  </div>
+                </div>`
+            }).catch(e => console.warn('[NOTIF RESOLUCION DIRECTOR ERROR]:', e.message));
+          }
+
+          // 2) Correo al Departamento de TI
+          const tiEmails = parseEmailList(cfg.correos_ti);
+          if (tiEmails.length > 0) {
+            await sendGraphMailWithAttachment({
+              toEmails: tiEmails,
+              subject: `[TI — Acción Requerida] Solicitud ${solReviewed.codigo_solicitud} ${esAprobada ? 'APROBADA' : 'RECHAZADA'} (${solReviewed.establecimiento_nombre})`,
+              htmlBody: `
+                <div style="font-family: Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 660px; line-height: 1.5;">
+                  <div style="background: #016098; color: #ffffff; padding: 16px 20px; border-radius: 10px 10px 0 0;">
+                    <h2 style="margin: 0; font-size: 17px;">Notificación a TI — Solicitud ${esAprobada ? 'Lista para Crear Cuentas' : 'Rechazada'}</h2>
+                    <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">${solReviewed.codigo_solicitud} — ${solReviewed.establecimiento_nombre}</p>
+                  </div>
+                  <div style="border: 1px solid #e2e8f0; border-top: none; padding: 18px 20px; border-radius: 0 0 10px 10px;">
+                    <p>Dirección de Salud (<strong>${req.user.nombre_completo}</strong>) ha marcado la solicitud <strong>${solReviewed.codigo_solicitud}</strong> como <strong>${estadoTexto}</strong>.</p>
+                    <ul style="background: #f8fafc; padding: 12px 24px; border-radius: 8px; border: 1px solid #e2e8f0; font-size: 13px;">
+                      <li><strong>Establecimiento:</strong> ${solReviewed.establecimiento_nombre}</li>
+                      <li><strong>Director solicitante:</strong> ${solReviewed.solicitante_nombre} (${solReviewed.solicitante_email || solReviewed.solicitante_username})</li>
+                      <li><strong>Cuentas aprobadas para crear:</strong> ${totalAprobItems}</li>
+                      ${obsTexto ? `<li><strong>Observación:</strong> ${obsTexto}</li>` : ''}
+                    </ul>
+                    <p style="font-size: 13px;">${
+                      esAprobada
+                        ? 'Ingrese al módulo <strong>Solicitudes Cuentas Salud</strong> en la plataforma para asignar las licencias (E3 / E1 / Basic), descargar los CSV oficiales de Microsoft 365 y enviar las credenciales.'
+                        : 'No se requiere acción de creación en Microsoft 365.'
+                    }</p>
+                  </div>
+                </div>`
+            }).catch(e => console.warn('[NOTIF RESOLUCION TI ERROR]:', e.message));
+          }
+        })
+        .catch(mailErr => console.warn('[NOTIF RESOLUCION SALUD ERROR]:', mailErr.message));
+    }
 
     res.json({
       status: 'ok',
