@@ -404,32 +404,34 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Filtro rápido por Dominio del Tenant */}
-      <div className="bg-white p-3 rounded-2xl shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-2 text-xs font-bold text-slate-600 px-2">
-          <Globe className="w-4 h-4 text-[#016098]" />
-          <span>Filtrar vista por Dominio:</span>
+      {/* Filtro rápido por Dominio del Tenant (solo visible cuando el perfil tiene acceso a más de 1 dominio) */}
+      {(data.resumenPorDominio || []).length > 1 && (
+        <div className="bg-white p-3 rounded-2xl shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-600 px-2">
+            <Globe className="w-4 h-4 text-[#016098]" />
+            <span>Filtrar vista por Dominio:</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {['TODOS', ...(data.resumenPorDominio || []).map((d: any) => d.dominio)].map((dom: string) => (
+              <button
+                key={dom}
+                type="button"
+                onClick={() => setFiltroDominio(dom)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  filtroDominio === dom
+                    ? 'bg-[#016098] text-white shadow'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {dom === 'TODOS' ? `Todos los Dominios (${(data.resumenPorDominio || []).length})` : `@${dom}`}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {['TODOS', 'cmds.cl', 'cmds-salud.cl', 'cmds-educacion.cl'].map((dom) => (
-            <button
-              key={dom}
-              type="button"
-              onClick={() => setFiltroDominio(dom)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                filtroDominio === dom
-                  ? 'bg-[#016098] text-white shadow'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              {dom === 'TODOS' ? 'Todos los Dominios (3)' : `@${dom}`}
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
       {/* Tarjetas de Control por Dominio y sus Pools de Licencias */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className={`grid grid-cols-1 ${dominiosFiltrados.length > 1 ? 'lg:grid-cols-3' : ''} gap-5`}>
         {dominiosFiltrados.map((dom: any) => {
           const domHeaderColor =
             dom.dominio === 'cmds-salud.cl'
@@ -762,20 +764,21 @@ export default function Dashboard() {
                   placeholder="Buscar CESFAM, escuela o código..."
                   className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs w-56 focus:outline-none focus:ring-2 focus:ring-[#016098]"
                 />
-                {(['TODOS', 'SALUD', 'EDUCACION', 'ADMINISTRACION'] as const).map((sec) => (
-                  <button
-                    key={sec}
-                    type="button"
-                    onClick={() => setFiltroSectorEst(sec)}
-                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                      filtroSectorEst === sec
-                        ? 'bg-[#016098] text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {sec === 'TODOS' ? 'Todos' : sec}
-                  </button>
-                ))}
+                {(data.resumenPorDominio || []).length > 1 &&
+                  (['TODOS', 'SALUD', 'EDUCACION', 'ADMINISTRACION'] as const).map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setFiltroSectorEst(sec)}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                        filtroSectorEst === sec
+                          ? 'bg-[#016098] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {sec === 'TODOS' ? 'Todos' : sec}
+                    </button>
+                  ))}
               </div>
             </div>
 
@@ -788,8 +791,12 @@ export default function Dashboard() {
                     <th className="py-2.5 px-3 font-bold text-right">Cuentas Activas</th>
                     <th className="py-2.5 px-3 font-bold text-right text-[#016098]">E3</th>
                     <th className="py-2.5 px-3 font-bold text-right text-teal-700">E1 + Basic</th>
-                    <th className="py-2.5 px-3 font-bold text-right text-indigo-700">A3 Docentes</th>
-                    <th className="py-2.5 px-3 font-bold text-right text-emerald-700">A3 Alumnos</th>
+                    {estu.total > 0 && (
+                      <>
+                        <th className="py-2.5 px-3 font-bold text-right text-indigo-700">A3 Docentes</th>
+                        <th className="py-2.5 px-3 font-bold text-right text-emerald-700">A3 Alumnos</th>
+                      </>
+                    )}
                     <th className="py-2.5 px-4 font-bold text-right">Total Licencias</th>
                   </tr>
                 </thead>
@@ -827,12 +834,16 @@ export default function Dashboard() {
                         <td className="py-2.5 px-3 text-right font-bold text-teal-700">
                           {e1Unif ? e1Unif.toLocaleString('es-CL') : '-'}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-bold text-indigo-700">
-                          {pl.O365_A3_FACULTY ? pl.O365_A3_FACULTY.toLocaleString('es-CL') : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-bold text-emerald-700">
-                          {pl.O365_A3_STUDENT ? pl.O365_A3_STUDENT.toLocaleString('es-CL') : '-'}
-                        </td>
+                        {estu.total > 0 && (
+                          <>
+                            <td className="py-2.5 px-3 text-right font-bold text-indigo-700">
+                              {pl.O365_A3_FACULTY ? pl.O365_A3_FACULTY.toLocaleString('es-CL') : '-'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-emerald-700">
+                              {pl.O365_A3_STUDENT ? pl.O365_A3_STUDENT.toLocaleString('es-CL') : '-'}
+                            </td>
+                          </>
+                        )}
                         <td className="py-2.5 px-4 text-right">
                           <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-[#016098] font-extrabold text-xs">
                             {(est.licencias_activas || 0).toLocaleString('es-CL')}
