@@ -4237,22 +4237,22 @@ app.post('/api/solicitudes-salud/:id/procesar-resultados-m365', requireAuth, req
       for (const r of rawRows) {
         const correo = pickCol(
           r,
-          ['nombre de usuario', 'user principal name', 'username', 'user name', 'correo electrónico', 'correo electronico', 'correo', 'email', 'upn'],
-          ['usuario', 'principal name', 'email']
+          ['nombre de usuario', 'user principal name', 'username', 'user name', 'correo_institucional_m365', 'correo electrónico', 'correo electronico', 'correo', 'email', 'upn'],
+          ['usuario', 'principal name', 'correo', 'email']
         ).toLowerCase();
         const password = pickCol(
           r,
-          ['contraseña', 'contrasena', 'password', 'temporary password', 'contraseña temporal', 'clave'],
-          ['contrase', 'password', 'clave']
+          ['contraseña', 'contrasena', 'contrasena_temporal', 'password', 'temporary password', 'contraseña temporal', 'clave'],
+          ['contrase', 'contrasena', 'password', 'clave']
         );
         const displayName = pickCol(
           r,
-          ['nombre para mostrar', 'display name', 'nombre completo'],
-          ['para mostrar', 'display name']
+          ['nombre para mostrar', 'display name', 'nombre completo', 'nombre_completo'],
+          ['para mostrar', 'display name', 'nombre_completo']
         );
         const licM365 = pickCol(
           r,
-          ['licencias', 'licenses', 'licencia', 'license'],
+          ['licencias', 'licenses', 'licencia', 'license', 'licencia_asignada'],
           ['licenc']
         );
         if (!correo && !displayName) continue;
