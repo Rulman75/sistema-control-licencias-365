@@ -3052,6 +3052,7 @@ async function getNotifSaludConfig() {
     id: 1,
     correos_aprobadores_salud: '',
     correos_ti: 'rhormazabal@cmds.cl, informatica@cmds.cl',
+    correos_cc_credenciales: '',
     notificar_nueva_solicitud: true,
     notificar_resolucion_salud: true
   };
@@ -3074,26 +3075,29 @@ app.put('/api/solicitudes-salud/notificaciones-config', requireAuth, requireSyst
     const {
       correos_aprobadores_salud = '',
       correos_ti = '',
+      correos_cc_credenciales = '',
       notificar_nueva_solicitud = true,
       notificar_resolucion_salud = true
     } = req.body;
     const cleanAprob = parseEmailList(correos_aprobadores_salud).join(', ');
     const cleanTi = parseEmailList(correos_ti).join(', ');
+    const cleanCcCred = parseEmailList(correos_cc_credenciales).join(', ');
     const nowIso = new Date().toISOString();
     const pool = getPool();
 
     if (isPgAvailable() && pool) {
       await pool.query(
         `INSERT INTO config_notificaciones_salud
-         (id, correos_aprobadores_salud, correos_ti, notificar_nueva_solicitud, notificar_resolucion_salud, updated_at)
-         VALUES (1, $1, $2, $3, $4, $5)
+         (id, correos_aprobadores_salud, correos_ti, correos_cc_credenciales, notificar_nueva_solicitud, notificar_resolucion_salud, updated_at)
+         VALUES (1, $1, $2, $3, $4, $5, $6)
          ON CONFLICT (id) DO UPDATE SET
            correos_aprobadores_salud = EXCLUDED.correos_aprobadores_salud,
            correos_ti = EXCLUDED.correos_ti,
+           correos_cc_credenciales = EXCLUDED.correos_cc_credenciales,
            notificar_nueva_solicitud = EXCLUDED.notificar_nueva_solicitud,
            notificar_resolucion_salud = EXCLUDED.notificar_resolucion_salud,
            updated_at = EXCLUDED.updated_at`,
-        [cleanAprob, cleanTi, Boolean(notificar_nueva_solicitud), Boolean(notificar_resolucion_salud), nowIso]
+        [cleanAprob, cleanTi, cleanCcCred, Boolean(notificar_nueva_solicitud), Boolean(notificar_resolucion_salud), nowIso]
       );
     } else {
       const store = readLocalStore();
@@ -3101,6 +3105,7 @@ app.put('/api/solicitudes-salud/notificaciones-config', requireAuth, requireSyst
         id: 1,
         correos_aprobadores_salud: cleanAprob,
         correos_ti: cleanTi,
+        correos_cc_credenciales: cleanCcCred,
         notificar_nueva_solicitud: Boolean(notificar_nueva_solicitud),
         notificar_resolucion_salud: Boolean(notificar_resolucion_salud),
         updated_at: nowIso
@@ -3113,6 +3118,7 @@ app.put('/api/solicitudes-salud/notificaciones-config', requireAuth, requireSyst
       config: {
         correos_aprobadores_salud: cleanAprob,
         correos_ti: cleanTi,
+        correos_cc_credenciales: cleanCcCred,
         notificar_nueva_solicitud: Boolean(notificar_nueva_solicitud),
         notificar_resolucion_salud: Boolean(notificar_resolucion_salud)
       },
@@ -3286,12 +3292,15 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
       };
     }
 
+    const notifCfg = await getNotifSaludConfig();
+
     res.json({
       solicitudes: enriched,
       establecimientos_salud: establecimientosSalud,
       establecimiento_asignado: establecimientoAsignado,
       resumen_establecimiento: resumenEstablecimiento,
       disponibilidad_salud: disponibilidadSalud,
+      cc_credenciales_default: notifCfg.correos_cc_credenciales || '',
       permisos: {
         puede_crear: canCreateSolicitudSalud(req.user),
         puede_aprobar: canApproveSolicitudSalud(req.user),

@@ -96,6 +96,7 @@ export default function SolicitudesSalud() {
   const [archivosResultadosM365, setArchivosResultadosM365] = useState<File[]>([]);
   const [destinatarioCorreo, setDestinatarioCorreo] = useState('');
   const [ccCorreo, setCcCorreo] = useState('');
+  const [ccCredencialesDefault, setCcCredencialesDefault] = useState('');
   const [sendingResults, setSendingResults] = useState(false);
   const [modalFeedback, setModalFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -104,6 +105,7 @@ export default function SolicitudesSalud() {
   const [notifConfig, setNotifConfig] = useState({
     correos_aprobadores_salud: '',
     correos_ti: '',
+    correos_cc_credenciales: '',
     notificar_nueva_solicitud: true,
     notificar_resolucion_salud: true
   });
@@ -130,6 +132,9 @@ export default function SolicitudesSalud() {
         setResumenEstablecimiento(res.data.resumen_establecimiento);
       }
       if (res.data.disponibilidad_salud) setDisponibilidadSalud(res.data.disponibilidad_salud);
+      if (typeof res.data.cc_credenciales_default === 'string') {
+        setCcCredencialesDefault(res.data.cc_credenciales_default);
+      }
       if (res.data.permisos) setPermisos(res.data.permisos);
     } catch (err: any) {
       showToast('err', err.response?.data?.error || 'Error cargando solicitudes de Salud.');
@@ -235,7 +240,7 @@ export default function SolicitudesSalud() {
     setArchivosResultadosM365([]);
     setModalFeedback(null);
     setDestinatarioCorreo(sol.solicitante_email || sol.solicitante_username || '');
-    setCcCorreo('');
+    setCcCorreo(ccCredencialesDefault || '');
     const map: Record<number, { estado_item: string; licencia_aprobada: string; correo_sugerido: string }> = {};
     for (const it of sol.items || []) {
       map[it.id] = {
@@ -416,6 +421,7 @@ export default function SolicitudesSalud() {
         setNotifConfig({
           correos_aprobadores_salud: res.data.config.correos_aprobadores_salud || '',
           correos_ti: res.data.config.correos_ti || '',
+          correos_cc_credenciales: res.data.config.correos_cc_credenciales || '',
           notificar_nueva_solicitud: res.data.config.notificar_nueva_solicitud !== false,
           notificar_resolucion_salud: res.data.config.notificar_resolucion_salud !== false
         });
@@ -431,6 +437,9 @@ export default function SolicitudesSalud() {
     setSavingNotif(true);
     try {
       const res = await api.put('/solicitudes-salud/notificaciones-config', notifConfig);
+      if (res.data?.config?.correos_cc_credenciales !== undefined) {
+        setCcCredencialesDefault(res.data.config.correos_cc_credenciales || '');
+      }
       showToast('ok', res.data.message || 'Notificaciones guardadas.');
       setShowNotifModal(false);
     } catch (err: any) {
@@ -1713,6 +1722,24 @@ export default function SolicitudesSalud() {
                 />
                 <p className="text-[11px] text-slate-500">
                   El Director solicitante recibe el aviso automáticamente en su correo registrado en la solicitud.
+                </p>
+              </div>
+
+              <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                <label className="block font-bold text-slate-800">
+                  Copia (CC) fija al enviar credenciales de cuentas creadas al Director:
+                </label>
+                <textarea
+                  rows={2}
+                  value={notifConfig.correos_cc_credenciales}
+                  onChange={(e) =>
+                    setNotifConfig({ ...notifConfig, correos_cc_credenciales: e.target.value })
+                  }
+                  placeholder="Ej: direccion.salud@cmds-salud.cl, rhormazabal@cmds.cl"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Se precargará automáticamente en el campo Copia CC del Panel TI cada vez que se envíe el Excel con credenciales al Director.
                 </p>
               </div>
 

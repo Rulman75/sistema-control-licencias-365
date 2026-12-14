@@ -674,10 +674,12 @@ async function initDatabase() {
           id INTEGER PRIMARY KEY DEFAULT 1,
           correos_aprobadores_salud TEXT DEFAULT '',
           correos_ti TEXT DEFAULT '',
+          correos_cc_credenciales TEXT DEFAULT '',
           notificar_nueva_solicitud BOOLEAN DEFAULT TRUE,
           notificar_resolucion_salud BOOLEAN DEFAULT TRUE,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        ALTER TABLE config_notificaciones_salud ADD COLUMN IF NOT EXISTS correos_cc_credenciales TEXT DEFAULT '';
       `);
 
       // Poblar tablas si están vacías
