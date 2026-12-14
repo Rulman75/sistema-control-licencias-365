@@ -491,11 +491,56 @@ app.post('/api/auth/cambiar-clave', requireAuth, async (req, res) => {
 });
 
 // ============================================================================
+// AISLAMIENTO POR PERFIL SECTORIAL (SALUD / EDUCACION / ADMINISTRACION)
+// ============================================================================
+function getRestrictedSector(user) {
+  if (!user || user.rol_acceso === 'ADMIN_SISTEMA') return null;
+  const amb = String(user.ambito || 'GLOBAL').toUpperCase();
+  return amb === 'GLOBAL' ? null : amb;
+}
+
+function getScopedState(state, user) {
+  const sector = getRestrictedSector(user);
+  if (!sector) return state;
+
+  const dominios = (state.dominios || []).filter(d => String(d.sector || '').toUpperCase() === sector);
+  const allowedDomIds = new Set(dominios.map(d => d.id));
+  const allowedDomNames = new Set(dominios.map(d => String(d.dominio || '').toLowerCase()));
+
+  const cupos_licencia = (state.cupos_licencia || []).filter(c => allowedDomIds.has(c.dominio_id));
+  const allowedCupoIds = new Set(cupos_licencia.map(c => c.id));
+  const allowedTipoIds = new Set(cupos_licencia.map(c => c.tipo_licencia_id));
+  const tipos_licencia = (state.tipos_licencia || []).filter(t => allowedTipoIds.has(t.id));
+  const establecimientos = (state.establecimientos || []).filter(e => String(e.sector || '').toUpperCase() === sector);
+
+  const usuarios_m365 = (state.usuarios_m365 || []).filter(u => allowedDomIds.has(u.dominio_id));
+  const allowedUserIds = new Set(usuarios_m365.map(u => u.id));
+  const asignaciones_licencia = (state.asignaciones_licencia || []).filter(
+    a => allowedCupoIds.has(a.cupo_licencia_id) || allowedUserIds.has(a.usuario_id)
+  );
+  const movimientos_licencia = (state.movimientos_licencia || []).filter(
+    m => allowedDomNames.has(String(m.dominio_nombre || '').toLowerCase())
+  );
+
+  return {
+    ...state,
+    dominios,
+    tipos_licencia,
+    cupos_licencia,
+    establecimientos,
+    usuarios_m365,
+    asignaciones_licencia,
+    movimientos_licencia
+  };
+}
+
+// ============================================================================
 // ENDPOINT DE DASHBOARD Y ANALÍTICA GLOBAL (/api/dashboard)
 // ============================================================================
 app.get('/api/dashboard', requireAuth, async (req, res) => {
   try {
-    const state = await getFullState();
+    const rawState = await getFullState();
+    const state = getScopedState(rawState, req.user);
     const {
       dominios,
       tipos_licencia,
@@ -763,7 +808,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
 // ============================================================================
 app.get('/api/licencias/cupos', requireAuth, async (req, res) => {
   try {
-    const state = await getFullState();
+    const state = getScopedState(await getFullState(), req.user);
     const { dominios, tipos_licencia, cupos_licencia, asignaciones_licencia, usuarios_m365, establecimientos } = state;
 
     const userByIdMap = new Map(usuarios_m365.map(u => [u.id, u]));
@@ -967,11 +1012,13 @@ app.get('/api/usuarios', requireAuth, async (req, res) => {
       page,
       limit
     } = req.query;
+    const restrictedSector = getRestrictedSector(req.user);
+    const effectiveSector = restrictedSector || sector;
     const isPaginated = page !== undefined || limit !== undefined;
     const pageNum = Math.max(1, Number(page || 1));
     const limitNum = Math.max(10, Math.min(500, Number(limit || 100)));
     const hasFilters = Boolean(
-      search || dominio_id || tipo_licencia_id || establecimiento_id || sector || estado_cuenta || tipo_usuario || tipo_cuenta
+      search || dominio_id || tipo_licencia_id || establecimiento_id || effectiveSector || estado_cuenta || tipo_usuario || tipo_cuenta
     );
     const acceptEnc = String(req.headers['accept-encoding'] || '');
 
@@ -1083,7 +1130,7 @@ app.get('/api/usuarios', requireAuth, async (req, res) => {
       const u = usuariosMemCache.enrichedUsers[i];
       if (domNum !== null && u.dominio_id !== domNum) continue;
       if (estNum !== null && u.establecimiento_id !== estNum) continue;
-      if (sector && u.dominio_sector !== sector) continue;
+      if (effectiveSector && u.dominio_sector !== effectiveSector) continue;
       if (estado_cuenta) {
         if (estado_cuenta === 'BLOQUEADA') {
           if (!u.cuenta_bloqueada) continue;
@@ -1877,10 +1924,12 @@ let movimientosMemCache = {
 
 app.get('/api/movimientos', requireAuth, async (req, res) => {
   try {
-    const state = await getFullState();
+    const rawState = await getFullState();
+    const restrictedSector = getRestrictedSector(req.user);
+    const state = restrictedSector ? getScopedState(rawState, req.user) : rawState;
     const curVer = getStateVersion();
     const { tipo_movimiento, dominio, licencia, fecha_desde, fecha_hasta, search } = req.query;
-    const hasFilters = Boolean(tipo_movimiento || dominio || licencia || fecha_desde || fecha_hasta || search);
+    const hasFilters = Boolean(restrictedSector || tipo_movimiento || dominio || licencia || fecha_desde || fecha_hasta || search);
     const acceptEnc = String(req.headers['accept-encoding'] || '');
 
     if (!hasFilters && movimientosMemCache.version === curVer && movimientosMemCache.allJsonStr) {
@@ -2279,7 +2328,7 @@ app.get('/api/sistema-usuarios/generar-clave', requireAuth, requireSystemAdmin, 
 // ============================================================================
 app.get('/api/catalogos', requireAuth, async (req, res) => {
   try {
-    const state = await getFullState();
+    const state = getScopedState(await getFullState(), req.user);
     res.json({
       dominios: state.dominios,
       tipos_licencia: state.tipos_licencia,
@@ -2687,7 +2736,7 @@ app.post('/api/import-export/usuarios', requireAuth, requireWriteAccess, upload.
 
 app.get('/api/import-export/exportar-usuarios', requireAuth, async (req, res) => {
   try {
-    const state = await getFullState();
+    const state = getScopedState(await getFullState(), req.user);
     const domById = new Map(state.dominios.map(d => [d.id, d]));
     const estById = new Map(state.establecimientos.map(e => [e.id, e]));
     const cupoById = new Map(state.cupos_licencia.map(c => [c.id, c]));
@@ -2749,7 +2798,7 @@ app.get('/api/import-export/exportar-usuarios', requireAuth, async (req, res) =>
 
 app.get('/api/import-export/exportar-movimientos', requireAuth, async (req, res) => {
   try {
-    const state = await getFullState();
+    const state = getScopedState(await getFullState(), req.user);
     const rows = state.movimientos_licencia.map(m => ({
       ID: m.id,
       Fecha_Hora: m.fecha_movimiento ? new Date(m.fecha_movimiento).toLocaleString('es-CL') : '',
