@@ -235,9 +235,9 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* 4 Tarjetas Superiores Limpias y Directas (Sin duplicar datos ni textos amarillos) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Tarjeta 1: Licencias Funcionarios y Docentes (7.500) */}
+      {/* Tarjetas Superiores Limpias y Directas */}
+      <div className={`grid grid-cols-1 md:grid-cols-2 ${estu.total > 0 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-4`}>
+        {/* Tarjeta 1: Licencias Funcionarios */}
         <div className="bg-[#016098] text-white p-5 rounded-2xl shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-white/90">
@@ -276,60 +276,66 @@ export default function Dashboard() {
             </div>
             <div className="flex justify-between text-[11px] text-blue-100 mt-1.5 font-medium">
               <span>Ocupación: {func.porcentaje_uso}%</span>
-              <span>Admin + Salud + Docentes</span>
+              <span>
+                {(data.resumenPorDominio || []).length === 1
+                  ? `Dominio @${data.resumenPorDominio[0].dominio}`
+                  : 'Admin + Salud + Docentes'}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* Tarjeta 2: Licencias Estudiantes (200.000) */}
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              2. Licencias Estudiantes A3
-            </span>
-            <GraduationCap className="w-5 h-5 text-[#016098]" />
-          </div>
-
-          <div className="my-3">
-            <div className="text-3xl font-black text-slate-800">
-              {estu.total.toLocaleString('es-CL')}
-              <span className="text-xs font-medium text-slate-400 ml-1.5">contratadas</span>
+        {/* Tarjeta 2: Licencias Estudiantes (solo visible cuando el perfil incluye Educación / Global) */}
+        {estu.total > 0 && (
+          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                2. Licencias Estudiantes A3
+              </span>
+              <GraduationCap className="w-5 h-5 text-[#016098]" />
             </div>
-            <div className="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-slate-100 text-xs">
-              <div>
-                <div className="text-[10px] uppercase text-slate-400 font-bold">Asignadas</div>
-                <div className="text-lg font-extrabold text-[#016098]">
-                  {estu.asignadas.toLocaleString('es-CL')}
+
+            <div className="my-3">
+              <div className="text-3xl font-black text-slate-800">
+                {estu.total.toLocaleString('es-CL')}
+                <span className="text-xs font-medium text-slate-400 ml-1.5">contratadas</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-slate-100 text-xs">
+                <div>
+                  <div className="text-[10px] uppercase text-slate-400 font-bold">Asignadas</div>
+                  <div className="text-lg font-extrabold text-[#016098]">
+                    {estu.asignadas.toLocaleString('es-CL')}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-400 font-bold">Disponibles</div>
+                  <div className="text-lg font-extrabold text-emerald-600">
+                    {estu.disponibles.toLocaleString('es-CL')}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-[10px] uppercase text-slate-400 font-bold">Disponibles</div>
-                <div className="text-lg font-extrabold text-emerald-600">
-                  {estu.disponibles.toLocaleString('es-CL')}
-                </div>
+            </div>
+
+            <div>
+              <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                <div
+                  className="bg-[#39BABD] h-full rounded-full"
+                  style={{ width: `${Math.min(100, Math.max(2, estu.porcentaje_uso))}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[11px] text-slate-500 mt-1.5 font-medium">
+                <span>Ocupación: {estu.porcentaje_uso}%</span>
+                <span>Dominio @cmds-educacion.cl</span>
               </div>
             </div>
           </div>
-
-          <div>
-            <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-              <div
-                className="bg-[#39BABD] h-full rounded-full"
-                style={{ width: `${Math.min(100, Math.max(2, estu.porcentaje_uso))}%` }}
-              />
-            </div>
-            <div className="flex justify-between text-[11px] text-slate-500 mt-1.5 font-medium">
-              <span>Ocupación: {estu.porcentaje_uso}%</span>
-              <span>Dominio @cmds-educacion.cl</span>
-            </div>
-          </div>
-        </div>
+        )}
 
         {/* Tarjeta 3: Usuarios Registrados por Dominio */}
         <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              3. Cuentas Registradas
+              {estu.total > 0 ? '3. Cuentas Registradas' : '2. Cuentas Registradas'}
             </span>
             <Users className="w-5 h-5 text-[#016098]" />
           </div>
@@ -363,7 +369,7 @@ export default function Dashboard() {
         <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              4. Reporte Altas y Bajas
+              {estu.total > 0 ? '4. Reporte Altas y Bajas' : '3. Reporte Altas y Bajas'}
             </span>
             <Building2 className="w-5 h-5 text-[#016098]" />
           </div>
