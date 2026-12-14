@@ -1279,6 +1279,14 @@ export default function SolicitudesSalud() {
                         <strong>admin.cloud.microsoft → Usuarios activos → Agregar varios usuarios</strong>.
                       </p>
 
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          <strong>¡Recordatorio importante al importar en Microsoft 365!</strong> Al finalizar la carga en el asistente <em>"Agregar varios usuarios"</em>, recuerda presionar{' '}
+                          <strong>"Descargar resultados"</strong> antes de cerrar la ventana — es el <strong>único momento</strong> en que Microsoft entrega el CSV con las contraseñas temporales para subirlo en el paso 3.
+                        </div>
+                      </div>
+
                       {liveCounts.SIN_ASIGNAR > 0 && selectedSol.estado === 'APROBADA_SALUD' && (
                         <div className="p-2.5 rounded-xl bg-amber-100 border border-amber-300 text-xs font-bold text-amber-950">
                           ⚠ Hay {liveCounts.SIN_ASIGNAR} cuenta(s) aprobada(s) sin licencia asignada por TI todavía. Asigna su licencia abajo para habilitar su CSV por plan.
