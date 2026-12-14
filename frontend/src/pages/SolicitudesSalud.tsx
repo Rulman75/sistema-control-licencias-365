@@ -82,6 +82,7 @@ export default function SolicitudesSalud() {
   const [itemsDraft, setItemsDraft] = useState<ItemDraft[]>([{ ...EMPTY_ITEM }]);
   const [parsingExcel, setParsingExcel] = useState(false);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
+  const [excelStatus, setExcelStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   // Modal Detalle / Revisión / Exportación TI
@@ -161,6 +162,7 @@ export default function SolicitudesSalud() {
     if (!file) return;
     setParsingExcel(true);
     setParseWarnings([]);
+    setExcelStatus(null);
     try {
       const fd = new FormData();
       fd.append('archivo', file);
@@ -169,9 +171,13 @@ export default function SolicitudesSalud() {
       });
       setItemsDraft(res.data.items || []);
       setParseWarnings(res.data.warnings || []);
-      showToast('ok', `Se cargaron ${res.data.total} funcionario(s) desde Excel listos para revisar y enviar.`);
+      const okMsg = `Archivo "${file.name}" cargado correctamente: ${res.data.total} funcionario(s) cargados en la tabla inferior. Revisa los datos y presiona "Enviar Solicitud a Dirección de Salud".`;
+      setExcelStatus({ type: 'ok', text: okMsg });
+      showToast('ok', okMsg);
     } catch (err: any) {
-      showToast('err', err.response?.data?.error || 'No se pudo procesar el archivo Excel.');
+      const errMsg = err.response?.data?.error || 'No se pudo procesar el archivo Excel.';
+      setExcelStatus({ type: 'err', text: errMsg });
+      showToast('err', errMsg);
     } finally {
       setParsingExcel(false);
       e.target.value = '';
@@ -1006,6 +1012,22 @@ export default function SolicitudesSalud() {
                   />
                 </label>
               </div>
+              {excelStatus && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-bold border flex items-start gap-2 ${
+                    excelStatus.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                      : 'bg-rose-50 border-rose-300 text-rose-800'
+                  }`}
+                >
+                  {excelStatus.type === 'ok' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  )}
+                  <span>{excelStatus.text}</span>
+                </div>
+              )}
               {parseWarnings.length > 0 && (
                 <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
                   <strong>Advertencias del archivo:</strong> {parseWarnings.join(' · ')}

@@ -3355,7 +3355,9 @@ app.post('/api/solicitudes-salud/parse-excel', requireAuth, upload.single('archi
     }
 
     const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
-    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+    const targetSheetName =
+      wb.SheetNames.find(n => n.toUpperCase().includes('SOLICITUD')) || wb.SheetNames[0];
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[targetSheetName], { defval: '' });
     if (!rows.length) {
       return res.status(400).json({ error: 'El archivo cargado no contiene filas de datos.' });
     }
