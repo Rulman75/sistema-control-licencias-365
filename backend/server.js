@@ -2261,7 +2261,7 @@ app.delete('/api/sistema-usuarios/:id', requireAuth, requireSystemAdmin, async (
 app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemAdmin, async (req, res) => {
   try {
     const targetId = Number(req.params.id);
-    const { nuevaPassword, generarAutomatica, forzarCambio, enviarCorreo, correoDestino } = req.body;
+    const { nuevaPassword, generarAutomatica, forzarCambio, enviarCorreo, correoDestino, adjuntarManual } = req.body;
     const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
 
     const state = await getFullState();
@@ -2320,6 +2320,10 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
           (originHeader && !originHeader.includes('localhost') ? originHeader : '') ||
           'http://192.168.1.60:3008';
 
+        const manualPdfPath = path.join(__dirname, 'assets', 'Manual_Usuario_Solicitante_Salud_CMDS.pdf');
+        const manualExiste = Boolean(adjuntarManual) && fs.existsSync(manualPdfPath);
+        const manualBuffer = manualExiste ? fs.readFileSync(manualPdfPath) : undefined;
+
         const htmlBody = `
           <div style="font-family:Segoe UI,Arial,sans-serif;color:#1e293b;max-width:640px;line-height:1.55;">
             <div style="background:#016098;color:#ffffff;padding:18px 22px;border-radius:10px 10px 0 0;">
@@ -2344,6 +2348,11 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
                     : '<li>Una vez dentro, podrá cambiar su contraseña personal cuando lo estime conveniente.</li>'
                 }
               </ol>
+              ${
+                manualExiste
+                  ? '<p style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;padding:10px 14px;border-radius:8px;font-size:12.5px;margin-top:14px;"><strong>Manual de Usuario adjunto:</strong> Se adjunta en este correo el archivo <strong>Manual_Usuario_Solicitante_Salud_CMDS.pdf</strong> con la guía paso a paso para operar la plataforma.</p>'
+                  : ''
+              }
               <p style="font-size:12px;color:#64748b;margin-top:18px;border-top:1px solid #e2e8f0;padding-top:12px;">
                 Si usted no solicitó este restablecimiento o presenta inconvenientes para ingresar, favor contactar al Departamento de Informática CMDS.<br/>
                 <em>Mensaje enviado automáticamente desde informatica@cmds.cl</em>
@@ -2354,7 +2363,10 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
         await sendGraphMailWithAttachment({
           toEmails: [destinoRaw],
           subject: `[CMDS] Credenciales de acceso — Sistema Control de Licencias M365`,
-          htmlBody
+          htmlBody,
+          attachmentName: manualExiste ? 'Manual_Usuario_Solicitante_Salud_CMDS.pdf' : undefined,
+          attachmentBuffer: manualBuffer,
+          attachmentContentType: manualExiste ? 'application/pdf' : undefined
         });
         correoEnviado = true;
       } catch (mailErr) {

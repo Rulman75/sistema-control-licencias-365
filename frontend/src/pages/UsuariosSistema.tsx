@@ -50,6 +50,7 @@ export default function UsuariosSistema() {
   const [forzarCambioReset, setForzarCambioReset] = useState(true);
   const [enviarCorreoReset, setEnviarCorreoReset] = useState(true);
   const [correoDestinoReset, setCorreoDestinoReset] = useState('');
+  const [adjuntarManualReset, setAdjuntarManualReset] = useState(true);
   const [copiedPass, setCopiedPass] = useState(false);
 
   const cargarDatos = async () => {
@@ -168,6 +169,7 @@ export default function UsuariosSistema() {
     const defaultMail = u.email && String(u.email).includes('@') ? u.email : String(u.username || '').includes('@') ? u.username : '';
     setCorreoDestinoReset(defaultMail);
     setEnviarCorreoReset(Boolean(defaultMail));
+    setAdjuntarManualReset(u.rol_acceso === 'SOLICITANTE_SALUD');
     setCopiedPass(false);
     await generarClaveSegura('RESET');
   };
@@ -182,7 +184,8 @@ export default function UsuariosSistema() {
         generarAutomatica: false,
         forzarCambio: forzarCambioReset,
         enviarCorreo: enviarCorreoReset,
-        correoDestino: correoDestinoReset.trim()
+        correoDestino: correoDestinoReset.trim(),
+        adjuntarManual: enviarCorreoReset && adjuntarManualReset
       });
       showToast(
         'ok',
@@ -830,14 +833,24 @@ export default function UsuariosSistema() {
                   <span>Enviar credenciales temporales e instrucciones por correo (vía informatica@cmds.cl)</span>
                 </label>
                 {enviarCorreoReset && (
-                  <input
-                    type="email"
-                    required
-                    value={correoDestinoReset}
-                    onChange={(e) => setCorreoDestinoReset(e.target.value)}
-                    placeholder="correo.destino@cmds-salud.cl"
-                    className="w-full rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-mono"
-                  />
+                  <>
+                    <input
+                      type="email"
+                      required
+                      value={correoDestinoReset}
+                      onChange={(e) => setCorreoDestinoReset(e.target.value)}
+                      placeholder="correo.destino@cmds-salud.cl"
+                      className="w-full rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-mono"
+                    />
+                    <label className="flex items-center gap-2 text-[11px] font-semibold text-emerald-800 cursor-pointer pt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={adjuntarManualReset}
+                        onChange={(e) => setAdjuntarManualReset(e.target.checked)}
+                      />
+                      <span>Adjuntar Manual de Usuario en PDF (Establecimientos de Salud)</span>
+                    </label>
+                  </>
                 )}
               </div>
 
