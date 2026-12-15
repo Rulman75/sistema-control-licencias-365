@@ -2314,15 +2314,12 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
     const shouldSendMail = enviarCorreo !== false;
     if (shouldSendMail && destinoRaw.includes('@')) {
       try {
-        const originHeader = String(req.headers.origin || '').trim();
-        const appUrl =
-          process.env.APP_PUBLIC_URL ||
-          (originHeader && !originHeader.includes('localhost') ? originHeader : '') ||
-          'http://192.168.1.60:3008';
+        const appUrl = process.env.APP_PUBLIC_URL || 'https://licencias365.cmds.cl/login';
 
         const manualPdfPath = path.join(__dirname, 'assets', 'Manual_Usuario_Solicitante_Salud_CMDS.pdf');
         const manualExiste = Boolean(adjuntarManual) && fs.existsSync(manualPdfPath);
         const manualBuffer = manualExiste ? fs.readFileSync(manualPdfPath) : undefined;
+        const ccBackup = destinoRaw.toLowerCase() === 'informatica@cmds.cl' ? [] : ['informatica@cmds.cl'];
 
         const htmlBody = `
           <div style="font-family:Segoe UI,Arial,sans-serif;color:#1e293b;max-width:640px;line-height:1.55;">
@@ -2350,7 +2347,14 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
               </ol>
               ${
                 manualExiste
-                  ? '<p style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;padding:10px 14px;border-radius:8px;font-size:12.5px;margin-top:14px;"><strong>Manual de Usuario adjunto:</strong> Se adjunta en este correo el archivo <strong>Manual_Usuario_Solicitante_Salud_CMDS.pdf</strong> con la guía paso a paso para operar la plataforma.</p>'
+                  ? `<div style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;padding:12px 15px;border-radius:8px;font-size:12.5px;margin-top:14px;">
+                      <strong>Manual de Usuario adjunto (PDF):</strong> Se adjunta el archivo <strong>Manual_Usuario_Solicitante_Salud_CMDS.pdf</strong> con la guía paso a paso de las <strong>3 funcionalidades principales</strong> ya disponibles en la plataforma:
+                      <ul style="margin:6px 0 0;padding-left:18px;">
+                        <li><strong>Solicitud de nueva cuenta</strong> institucional (ingreso manual o carga masiva Excel).</li>
+                        <li><strong>Eliminación / liberación de cuenta</strong> y licencia de funcionarios salientes.</li>
+                        <li><strong>Traslado de cuenta</strong> entre establecimientos de Salud conservando correo y licencia.</li>
+                      </ul>
+                    </div>`
                   : ''
               }
               <p style="font-size:12px;color:#64748b;margin-top:18px;border-top:1px solid #e2e8f0;padding-top:12px;">
@@ -2362,6 +2366,7 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
 
         await sendGraphMailWithAttachment({
           toEmails: [destinoRaw],
+          ccEmails: ccBackup,
           subject: `[CMDS] Credenciales de acceso — Sistema Control de Licencias M365`,
           htmlBody,
           attachmentName: manualExiste ? 'Manual_Usuario_Solicitante_Salud_CMDS.pdf' : undefined,
