@@ -437,7 +437,7 @@ async function ensureDatabaseExists() {
     user: process.env.PG_USER || 'cmds_admin',
     password: process.env.PG_PASS || '',
     database: 'postgres',
-    connectionTimeoutMillis: 4500
+    connectionTimeoutMillis: 12000
   });
 
   await adminClient.connect();
@@ -466,7 +466,10 @@ async function initDatabase() {
       database: targetDbName,
       max: 15,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 4500
+      connectionTimeoutMillis: 12000
+    });
+    pgPool.on('error', (poolErr) => {
+      console.warn('[DB] Advertencia en pool PostgreSQL:', poolErr.message);
     });
 
     const client = await pgPool.connect();
@@ -846,8 +849,31 @@ async function initDatabase() {
     }
   } catch (err) {
     pgAvailable = false;
-    console.warn(`[DB] PostgreSQL no disponible (${err.message}). Operando con motor local sincronizado (store.json).`);
+    console.warn(`[DB] PostgreSQL no disponible (${err.message}). Operando con motor local sincronizado (store.json). Reintentando reconexión cada 30s...`);
+    schedulePgReconnect();
   }
+}
+
+let pgReconnectTimer = null;
+function schedulePgReconnect() {
+  if (pgReconnectTimer) return;
+  pgReconnectTimer = setInterval(async () => {
+    if (pgAvailable) {
+      clearInterval(pgReconnectTimer);
+      pgReconnectTimer = null;
+      return;
+    }
+    try {
+      await initDatabase();
+      if (pgAvailable) {
+        clearInterval(pgReconnectTimer);
+        pgReconnectTimer = null;
+        console.log('[DB] Reconexión automática a PostgreSQL exitosa.');
+      }
+    } catch {
+      // se reintentará en 30s
+    }
+  }, 30000).unref();
 }
 
 let lastStoreWriteTime = 0;
@@ -875,7 +901,8 @@ async function syncPgToLocal(clientOrPool) {
     asgRes,
     movRes,
     sysRes,
-    audRes
+    audRes,
+    notifRes
   ] = await Promise.all([
     runner.query('SELECT * FROM dominios ORDER BY id ASC'),
     runner.query('SELECT * FROM tipos_licencia ORDER BY id ASC'),
@@ -885,7 +912,8 @@ async function syncPgToLocal(clientOrPool) {
     runner.query('SELECT * FROM asignaciones_licencia ORDER BY id DESC'),
     runner.query('SELECT * FROM movimientos_licencia ORDER BY fecha_movimiento DESC, id DESC LIMIT 15000'),
     runner.query('SELECT * FROM usuarios_sistema ORDER BY id ASC'),
-    runner.query('SELECT * FROM auditoria_accesos ORDER BY fecha DESC, id DESC LIMIT 500')
+    runner.query('SELECT * FROM auditoria_accesos ORDER BY fecha DESC, id DESC LIMIT 500'),
+    runner.query('SELECT * FROM config_notificaciones_salud WHERE id = 1').catch(() => ({ rows: [] }))
   ]);
 
   const synced = {
@@ -897,7 +925,8 @@ async function syncPgToLocal(clientOrPool) {
     asignaciones_licencia: asgRes.rows,
     movimientos_licencia: movRes.rows,
     usuarios_sistema: sysRes.rows,
-    auditoria_accesos: audRes.rows
+    auditoria_accesos: audRes.rows,
+    config_notificaciones_salud: notifRes.rows[0] || null
   };
 
   const now = Date.now();
