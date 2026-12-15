@@ -48,6 +48,8 @@ export default function UsuariosSistema() {
   const [resetTarget, setResetTarget] = useState<any | null>(null);
   const [nuevaPassReset, setNuevaPassReset] = useState('');
   const [forzarCambioReset, setForzarCambioReset] = useState(true);
+  const [enviarCorreoReset, setEnviarCorreoReset] = useState(true);
+  const [correoDestinoReset, setCorreoDestinoReset] = useState('');
   const [copiedPass, setCopiedPass] = useState(false);
 
   const cargarDatos = async () => {
@@ -163,6 +165,9 @@ export default function UsuariosSistema() {
   const abrirModalResetPassword = async (u: any) => {
     setResetTarget(u);
     setForzarCambioReset(true);
+    const defaultMail = u.email && String(u.email).includes('@') ? u.email : String(u.username || '').includes('@') ? u.username : '';
+    setCorreoDestinoReset(defaultMail);
+    setEnviarCorreoReset(Boolean(defaultMail));
     setCopiedPass(false);
     await generarClaveSegura('RESET');
   };
@@ -175,7 +180,9 @@ export default function UsuariosSistema() {
       const res = await api.post(`/sistema-usuarios/${resetTarget.id}/reset-password`, {
         nuevaPassword: nuevaPassReset,
         generarAutomatica: false,
-        forzarCambio: forzarCambioReset
+        forzarCambio: forzarCambioReset,
+        enviarCorreo: enviarCorreoReset,
+        correoDestino: correoDestinoReset.trim()
       });
       showToast(
         'ok',
@@ -812,6 +819,27 @@ export default function UsuariosSistema() {
                 />
                 <span>Solicitar cambio obligatorio de contraseña en el próximo inicio de sesión</span>
               </label>
+
+              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-bold text-[#016098] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enviarCorreoReset}
+                    onChange={(e) => setEnviarCorreoReset(e.target.checked)}
+                  />
+                  <span>Enviar credenciales temporales e instrucciones por correo (vía informatica@cmds.cl)</span>
+                </label>
+                {enviarCorreoReset && (
+                  <input
+                    type="email"
+                    required
+                    value={correoDestinoReset}
+                    onChange={(e) => setCorreoDestinoReset(e.target.value)}
+                    placeholder="correo.destino@cmds-salud.cl"
+                    className="w-full rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-mono"
+                  />
+                )}
+              </div>
 
               <div className="flex gap-2 pt-2">
                 <button

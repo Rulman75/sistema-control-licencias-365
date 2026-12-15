@@ -2261,7 +2261,7 @@ app.delete('/api/sistema-usuarios/:id', requireAuth, requireSystemAdmin, async (
 app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemAdmin, async (req, res) => {
   try {
     const targetId = Number(req.params.id);
-    const { nuevaPassword, generarAutomatica, forzarCambio } = req.body;
+    const { nuevaPassword, generarAutomatica, forzarCambio, enviarCorreo, correoDestino } = req.body;
     const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
 
     const state = await getFullState();
@@ -2307,11 +2307,72 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
       `Contraseña reseteada para '${target.username}' (Cambio obligatorio al iniciar: ${debeCambiar ? 'SÍ' : 'NO'})`
     );
 
+    // Envío opcional (por defecto activo) de correo con credenciales temporales e instrucciones
+    let correoEnviado = false;
+    let correoError = null;
+    const destinoRaw = String(correoDestino || target.email || target.username || '').trim();
+    const shouldSendMail = enviarCorreo !== false;
+    if (shouldSendMail && destinoRaw.includes('@')) {
+      try {
+        const originHeader = String(req.headers.origin || '').trim();
+        const appUrl =
+          process.env.APP_PUBLIC_URL ||
+          (originHeader && !originHeader.includes('localhost') ? originHeader : '') ||
+          'http://192.168.1.60:3008';
+
+        const htmlBody = `
+          <div style="font-family:Segoe UI,Arial,sans-serif;color:#1e293b;max-width:640px;line-height:1.55;">
+            <div style="background:#016098;color:#ffffff;padding:18px 22px;border-radius:10px 10px 0 0;">
+              <h2 style="margin:0;font-size:18px;">Credenciales de Acceso — Sistema Control Licencias M365</h2>
+              <p style="margin:4px 0 0;font-size:12px;opacity:0.9;">Corporación Municipal de Desarrollo Social (CMDS Antofagasta)</p>
+            </div>
+            <div style="border:1px solid #e2e8f0;border-top:none;padding:22px;border-radius:0 0 10px 10px;">
+              <p style="margin-top:0;">Estimado/a <strong>${target.nombre_completo || target.username}</strong>:</p>
+              <p>Se ha generado una <strong>nueva contraseña temporal</strong> para su acceso al <strong>Sistema de Control de Licencias Microsoft 365 CMDS</strong>.</p>
+              <div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #016098;padding:14px 18px;border-radius:8px;margin:16px 0;">
+                <div style="font-size:13px;margin-bottom:6px;"><strong>Enlace de acceso:</strong> <a href="${appUrl}" style="color:#016098;font-weight:bold;">${appUrl}</a></div>
+                <div style="font-size:13px;margin-bottom:6px;"><strong>Usuario:</strong> <code style="background:#e2e8f0;padding:2px 6px;border-radius:4px;font-size:13px;">${target.username}</code></div>
+                <div style="font-size:13px;"><strong>Contraseña temporal:</strong> <code style="background:#fef3c7;color:#92400e;padding:3px 8px;border-radius:4px;font-size:14px;font-weight:bold;">${passwordFinal}</code></div>
+              </div>
+              <p style="font-weight:bold;color:#016098;margin-bottom:6px;">Instrucciones para ingresar:</p>
+              <ol style="padding-left:20px;margin-top:0;font-size:13px;">
+                <li>Abra su navegador e ingrese a <a href="${appUrl}" style="color:#016098;">${appUrl}</a>.</li>
+                <li>Escriba su <strong>Usuario</strong> y pegue exactamente la <strong>Contraseña temporal</strong> (sin espacios adicionales).</li>
+                ${
+                  debeCambiar
+                    ? '<li>Por seguridad, en este primer acceso el sistema le solicitará <strong>crear una contraseña personal nueva</strong> (mínimo 10 caracteres, combinando mayúsculas, minúsculas, números y un símbolo como <code>!@#$%</code>).</li>'
+                    : '<li>Una vez dentro, podrá cambiar su contraseña personal cuando lo estime conveniente.</li>'
+                }
+              </ol>
+              <p style="font-size:12px;color:#64748b;margin-top:18px;border-top:1px solid #e2e8f0;padding-top:12px;">
+                Si usted no solicitó este restablecimiento o presenta inconvenientes para ingresar, favor contactar al Departamento de Informática CMDS.<br/>
+                <em>Mensaje enviado automáticamente desde informatica@cmds.cl</em>
+              </p>
+            </div>
+          </div>`;
+
+        await sendGraphMailWithAttachment({
+          toEmails: [destinoRaw],
+          subject: `[CMDS] Credenciales de acceso — Sistema Control de Licencias M365`,
+          htmlBody
+        });
+        correoEnviado = true;
+      } catch (mailErr) {
+        correoError = mailErr.message || 'Error enviando correo vía Microsoft Graph';
+        console.warn('[RESET PASSWORD MAIL ERROR]:', correoError);
+      }
+    }
+
     res.json({
       status: 'ok',
-      message: `Contraseña de '${target.username}' reseteada exitosamente.`,
+      message: correoEnviado
+        ? `Contraseña de '${target.username}' reseteada y enviada por correo a ${destinoRaw}.`
+        : `Contraseña de '${target.username}' reseteada exitosamente.${correoError ? ` (Aviso: no se pudo enviar correo: ${correoError})` : ''}`,
       passwordTemporal: passwordFinal,
-      debe_cambiar_clave: debeCambiar
+      debe_cambiar_clave: debeCambiar,
+      correoEnviado,
+      correoDestino: destinoRaw,
+      correoError
     });
   } catch (err) {
     console.error('[RESET PASSWORD ERROR]:', err);
