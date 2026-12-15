@@ -17,7 +17,9 @@ import {
   Building2,
   Send,
   ShieldCheck,
-  Bell
+  Bell,
+  Printer,
+  Edit3
 } from 'lucide-react';
 import { api, UserSession } from '../api';
 
@@ -110,6 +112,16 @@ export default function SolicitudesSalud() {
     notificar_resolucion_salud: true
   });
   const [savingNotif, setSavingNotif] = useState(false);
+
+  // Modal Nómina de Funcionarios del Establecimiento (para Directores de CESFAM)
+  const [showNominaEstModal, setShowNominaEstModal] = useState(false);
+  const [nominaEstFiltro, setNominaEstFiltro] = useState<string>('ACTIVOS');
+  const [nominaEstUsers, setNominaEstUsers] = useState<any[]>([]);
+  const [nominaEstLoading, setNominaEstLoading] = useState(false);
+  const [nominaEstSearch, setNominaEstSearch] = useState('');
+  const [editingCargoId, setEditingCargoId] = useState<number | null>(null);
+  const [editingCargoVal, setEditingCargoVal] = useState('');
+  const [savingCargoId, setSavingCargoId] = useState<number | null>(null);
 
   const showToast = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
@@ -449,6 +461,103 @@ export default function SolicitudesSalud() {
     }
   };
 
+  const abrirNominaEstablecimiento = async (filtro: string) => {
+    setNominaEstFiltro(filtro);
+    setNominaEstSearch('');
+    setEditingCargoId(null);
+    setShowNominaEstModal(true);
+    setNominaEstLoading(true);
+    try {
+      const res = await api.get(`/solicitudes-salud/establecimiento-usuarios?filtro=${filtro}`);
+      setNominaEstUsers(res.data.usuarios || []);
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error cargando funcionarios del establecimiento.');
+      setNominaEstUsers([]);
+    } finally {
+      setNominaEstLoading(false);
+    }
+  };
+
+  const exportarNominaEstExcel = async () => {
+    try {
+      const res = await api.get(`/solicitudes-salud/establecimiento-usuarios/export-excel?filtro=${nominaEstFiltro}`, {
+        responseType: 'blob'
+      });
+      const safeName = String(resumenEstablecimiento?.nombre || 'CESFAM').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.setAttribute('download', `Nomina_${safeName}_${nominaEstFiltro}.xlsx`);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      showToast('err', 'Error exportando nómina a Excel.');
+    }
+  };
+
+  const imprimirNominaEstPdf = (lista: any[]) => {
+    const win = window.open('', '_blank', 'width=1050,height=780');
+    if (!win) return;
+    const estNombre = resumenEstablecimiento ? `[${resumenEstablecimiento.codigo_unidad}] ${resumenEstablecimiento.nombre}` : 'Establecimiento Salud';
+    const filtroLabel: Record<string, string> = {
+      ACTIVOS: 'Cuentas Activas',
+      E3: 'Office 365 E3',
+      E1_BASIC: 'Office 365 E1 + Business Basic',
+      SIN_LICENCIA: 'Sin Licencia Activa',
+      TODAS: 'Todas las Cuentas'
+    };
+    const rowsHtml = lista
+      .map(
+        (u, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><strong>${u.nombre_completo || ''}</strong></td>
+        <td style="font-family:monospace">${u.email || ''}</td>
+        <td>${u.cargo || '-'}</td>
+        <td>${u.licencias || '-'}</td>
+        <td>${u.cuenta_bloqueada ? 'BLOQUEADA' : u.estado_cuenta}</td>
+      </tr>`
+      )
+      .join('');
+    win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Nómina ${estNombre}</title>
+      <style>
+        body { font-family: Segoe UI, Arial, sans-serif; color: #1e293b; padding: 24px; }
+        h1 { color: #016098; font-size: 18px; margin: 0 0 4px; }
+        p { color: #64748b; font-size: 12px; margin: 0 0 16px; }
+        table { width: 100%; border-collapse: collapse; font-size: 11px; }
+        th { background: #016098; color: #fff; text-align: left; padding: 7px 8px; }
+        td { border-bottom: 1px solid #e2e8f0; padding: 6px 8px; }
+        tr:nth-child(even) td { background: #f8fafc; }
+      </style></head><body>
+      <h1>Nómina de Funcionarios Microsoft 365 — ${estNombre}</h1>
+      <p>Filtro: <strong>${filtroLabel[nominaEstFiltro] || nominaEstFiltro}</strong> · Total: <strong>${lista.length}</strong> funcionario(s) · Fecha: ${new Date().toLocaleString('es-CL')}</p>
+      <table><thead><tr><th>#</th><th>Nombre Completo</th><th>Correo M365</th><th>Cargo</th><th>Licencia</th><th>Estado</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <script>window.onload = function(){ window.print(); };</script>
+      </body></html>`);
+    win.document.close();
+  };
+
+  const handleGuardarCargoEst = async (userId: number) => {
+    if (!editingCargoVal.trim()) return;
+    setSavingCargoId(userId);
+    try {
+      const res = await api.put(`/solicitudes-salud/establecimiento-usuarios/${userId}/cargo`, {
+        cargo: editingCargoVal.trim()
+      });
+      setNominaEstUsers((prev) =>
+        prev.map((u) => (u.id === userId ? { ...u, cargo: res.data.cargo } : u))
+      );
+      setEditingCargoId(null);
+      showToast('ok', res.data.message || 'Cargo actualizado.');
+      cargarSolicitudes();
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error actualizando el cargo.');
+    } finally {
+      setSavingCargoId(null);
+    }
+  };
+
   const getEstadoBadge = (estado: string) => {
     switch (estado) {
       case 'PENDIENTE_APROBACION':
@@ -680,39 +789,67 @@ export default function SolicitudesSalud() {
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-              <div className="text-[10px] font-bold uppercase text-slate-500">Cuentas Activas</div>
+            <button
+              type="button"
+              onClick={() => abrirNominaEstablecimiento('ACTIVOS')}
+              className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 hover:border-slate-400 hover:shadow-sm text-left transition cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-slate-500">Cuentas Activas</span>
+                <span className="text-[10px] font-bold text-[#016098] group-hover:underline">Ver →</span>
+              </div>
               <div className="text-2xl font-black text-slate-800 mt-0.5">
                 {resumenEstablecimiento.cuentas_activas.toLocaleString('es-CL')}
               </div>
               <div className="text-[10px] text-slate-500">Total registradas: {resumenEstablecimiento.total_cuentas}</div>
-            </div>
+            </button>
 
-            <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200">
-              <div className="text-[10px] font-bold uppercase text-[#016098]">Office 365 E3</div>
+            <button
+              type="button"
+              onClick={() => abrirNominaEstablecimiento('E3')}
+              className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 hover:border-[#016098] hover:shadow-sm text-left transition cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-[#016098]">Office 365 E3</span>
+                <span className="text-[10px] font-bold text-[#016098] group-hover:underline">Ver →</span>
+              </div>
               <div className="text-2xl font-black text-[#016098] mt-0.5">
                 {resumenEstablecimiento.licencias_e3.toLocaleString('es-CL')}
               </div>
               <div className="text-[10px] text-blue-700">Escritorio + Web + Teams</div>
-            </div>
+            </button>
 
-            <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200">
-              <div className="text-[10px] font-bold uppercase text-teal-800">E1 + Business Basic</div>
+            <button
+              type="button"
+              onClick={() => abrirNominaEstablecimiento('E1_BASIC')}
+              className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 hover:border-teal-500 hover:shadow-sm text-left transition cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-teal-800">E1 + Business Basic</span>
+                <span className="text-[10px] font-bold text-teal-800 group-hover:underline">Ver →</span>
+              </div>
               <div className="text-2xl font-black text-teal-800 mt-0.5">
                 {resumenEstablecimiento.licencias_e1_unificadas.toLocaleString('es-CL')}
               </div>
               <div className="text-[10px] text-teal-700">
                 E1: {resumenEstablecimiento.licencias_e1} · Basic: {resumenEstablecimiento.licencias_basic}
               </div>
-            </div>
+            </button>
 
-            <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
-              <div className="text-[10px] font-bold uppercase text-amber-800">Sin Licencia Activa</div>
+            <button
+              type="button"
+              onClick={() => abrirNominaEstablecimiento('SIN_LICENCIA')}
+              className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 hover:border-amber-500 hover:shadow-sm text-left transition cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-amber-800">Sin Licencia Activa</span>
+                <span className="text-[10px] font-bold text-amber-800 group-hover:underline">Ver →</span>
+              </div>
               <div className="text-2xl font-black text-amber-900 mt-0.5">
                 {resumenEstablecimiento.sin_licencia.toLocaleString('es-CL')}
               </div>
               <div className="text-[10px] text-amber-700">Cuentas activas sin plan</div>
-            </div>
+            </button>
           </div>
 
           {resumenEstablecimiento.top_cargos && resumenEstablecimiento.top_cargos.length > 0 && (
@@ -1649,6 +1786,186 @@ export default function SolicitudesSalud() {
           </div>
         </div>
       )}
+
+      {/* =====================================================================
+          MODAL NÓMINA DE FUNCIONARIOS DEL ESTABLECIMIENTO (EXPORTAR EXCEL/PDF + EDITAR CARGO)
+      ===================================================================== */}
+      {showNominaEstModal &&
+        (() => {
+          const filtradosNomina = nominaEstUsers.filter((u) => {
+            if (!nominaEstSearch.trim()) return true;
+            const q = nominaEstSearch.trim().toLowerCase();
+            return (
+              String(u.nombre_completo || '').toLowerCase().includes(q) ||
+              String(u.email || '').toLowerCase().includes(q) ||
+              String(u.cargo || '').toLowerCase().includes(q)
+            );
+          });
+
+          return (
+            <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+                <div className="px-6 py-4 bg-[#016098] text-white flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] text-blue-200 font-bold uppercase">
+                      Nómina de Funcionarios — {resumenEstablecimiento?.nombre || 'Establecimiento Salud'}
+                    </div>
+                    <h3 className="text-base font-extrabold">
+                      {filtradosNomina.length.toLocaleString('es-CL')} funcionario(s) encontrados
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowNominaEstModal(false)}
+                    className="text-blue-100 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { key: 'ACTIVOS', label: 'Activos' },
+                      { key: 'E3', label: 'Office 365 E3' },
+                      { key: 'E1_BASIC', label: 'E1 + Basic' },
+                      { key: 'SIN_LICENCIA', label: 'Sin Licencia' },
+                      { key: 'TODAS', label: 'Todas' }
+                    ].map((tab) => (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => abrirNominaEstablecimiento(tab.key)}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                          nominaEstFiltro === tab.key
+                            ? 'bg-[#016098] text-white shadow-sm'
+                            : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={nominaEstSearch}
+                      onChange={(e) => setNominaEstSearch(e.target.value)}
+                      placeholder="Buscar nombre, correo o cargo..."
+                      className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs w-56 focus:outline-none focus:ring-2 focus:ring-[#016098]"
+                    />
+                    <button
+                      type="button"
+                      onClick={exportarNominaEstExcel}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => imprimirNominaEstPdf(filtradosNomina)}
+                      className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>PDF</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-y-auto flex-1">
+                  {nominaEstLoading ? (
+                    <div className="p-10 text-center text-xs text-slate-500">Cargando funcionarios...</div>
+                  ) : filtradosNomina.length === 0 ? (
+                    <div className="p-10 text-center text-xs text-slate-500">
+                      No hay funcionarios para el filtro seleccionado.
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2.5 px-3">#</th>
+                          <th className="py-2.5 px-3">Funcionario</th>
+                          <th className="py-2.5 px-3">Correo M365</th>
+                          <th className="py-2.5 px-3">Cargo (Editable)</th>
+                          <th className="py-2.5 px-3">Licencia</th>
+                          <th className="py-2.5 px-3 text-center">Estado</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filtradosNomina.map((u, idx) => (
+                          <tr key={u.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 px-3 font-mono text-slate-400">{idx + 1}</td>
+                            <td className="py-2.5 px-3 font-bold text-slate-800">{u.nombre_completo}</td>
+                            <td className="py-2.5 px-3 font-mono text-[#016098]">{u.email}</td>
+                            <td className="py-2.5 px-3">
+                              {editingCargoId === u.id ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={editingCargoVal}
+                                    onChange={(e) => setEditingCargoVal(e.target.value)}
+                                    className="rounded-lg border border-[#016098] px-2 py-1 text-xs w-44"
+                                    autoFocus
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={savingCargoId === u.id}
+                                    onClick={() => handleGuardarCargoEst(u.id)}
+                                    className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Guardar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingCargoId(null)}
+                                    className="px-2 py-1 rounded-lg bg-slate-200 text-slate-700 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-2">
+                                  <span className="text-slate-700">{u.cargo || <em className="text-slate-400">Sin cargo</em>}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingCargoId(u.id);
+                                      setEditingCargoVal(u.cargo || '');
+                                    }}
+                                    className="p-1 rounded hover:bg-blue-50 text-[#016098] cursor-pointer"
+                                    title="Actualizar Cargo"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-700">{u.licencias}</td>
+                            <td className="py-2.5 px-3 text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                  u.cuenta_bloqueada
+                                    ? 'bg-red-100 text-red-800'
+                                    : u.estado_cuenta === 'ACTIVO'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {u.cuenta_bloqueada ? 'BLOQUEADA' : u.estado_cuenta}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       {/* =====================================================================
           MODAL CONFIGURACIÓN DE NOTIFICACIONES AUTOMÁTICAS POR CORREO

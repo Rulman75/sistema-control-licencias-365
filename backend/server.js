@@ -3130,6 +3130,214 @@ app.put('/api/solicitudes-salud/notificaciones-config', requireAuth, requireSyst
   }
 });
 
+app.get('/api/solicitudes-salud/establecimiento-usuarios', requireAuth, async (req, res) => {
+  try {
+    const state = await getFullState();
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const userEstId = dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || null;
+    const requestedEstId = req.query.establecimiento_id ? Number(req.query.establecimiento_id) : null;
+    const estId = req.user.rol_acceso === 'SOLICITANTE_SALUD' ? Number(userEstId || 0) : Number(requestedEstId || userEstId || 0);
+
+    if (!estId) {
+      return res.status(400).json({ error: 'No se encontró un establecimiento de Salud asignado.' });
+    }
+    const estObj = (state.establecimientos || []).find(e => Number(e.id) === estId);
+    if (!estObj) {
+      return res.status(404).json({ error: 'Establecimiento no encontrado.' });
+    }
+
+    const cupoByIdMap = new Map((state.cupos_licencia || []).map(c => [c.id, c]));
+    const tipoByIdMap = new Map((state.tipos_licencia || []).map(t => [t.id, t]));
+    const activeAsigsByUser = new Map();
+    for (const a of state.asignaciones_licencia || []) {
+      if (a.estado !== 'ACTIVA') continue;
+      if (!activeAsigsByUser.has(a.usuario_id)) activeAsigsByUser.set(a.usuario_id, []);
+      activeAsigsByUser.get(a.usuario_id).push(a);
+    }
+
+    const filtro = String(req.query.filtro || 'TODAS').toUpperCase();
+    const usuarios = (state.usuarios_m365 || [])
+      .filter(u => Number(u.establecimiento_id) === estId)
+      .map(u => {
+        const asigs = activeAsigsByUser.get(u.id) || [];
+        const licNames = [];
+        let hasE3 = false;
+        let hasE1Basic = false;
+        for (const a of asigs) {
+          const cupo = cupoByIdMap.get(a.cupo_licencia_id);
+          const tipo = cupo ? tipoByIdMap.get(cupo.tipo_licencia_id) : null;
+          if (!tipo) continue;
+          licNames.push(tipo.nombre);
+          if (tipo.codigo_sku === 'O365_E3') hasE3 = true;
+          if (tipo.codigo_sku === 'O365_E1' || tipo.codigo_sku === 'M365_BUS_BASIC' || tipo.codigo_sku === 'M365_BUSINESS_BASIC') {
+            hasE1Basic = true;
+          }
+        }
+        const categoria_licencia = hasE3 ? 'E3' : hasE1Basic ? 'E1_BASIC' : 'SIN_LICENCIA';
+        return {
+          id: u.id,
+          nombre_completo: u.nombre_completo,
+          email: u.email,
+          cargo: u.cargo || '',
+          estado_cuenta: u.estado_cuenta,
+          cuenta_bloqueada: Boolean(u.cuenta_bloqueada),
+          licencias: licNames.join(' + ') || 'Sin licencia activa',
+          categoria_licencia
+        };
+      })
+      .filter(u => {
+        if (filtro === 'E3') return u.categoria_licencia === 'E3';
+        if (filtro === 'E1_BASIC') return u.categoria_licencia === 'E1_BASIC';
+        if (filtro === 'SIN_LICENCIA') return u.categoria_licencia === 'SIN_LICENCIA' && u.estado_cuenta === 'ACTIVO';
+        if (filtro === 'ACTIVOS') return u.estado_cuenta === 'ACTIVO';
+        return true;
+      })
+      .sort((a, b) => String(a.nombre_completo || '').localeCompare(String(b.nombre_completo || ''), 'es'));
+
+    res.json({
+      establecimiento: estObj,
+      total: usuarios.length,
+      usuarios
+    });
+  } catch (err) {
+    console.error('[GET ESTABLECIMIENTO USUARIOS ERROR]:', err);
+    res.status(500).json({ error: 'Error cargando funcionarios del establecimiento.' });
+  }
+});
+
+app.get('/api/solicitudes-salud/establecimiento-usuarios/export-excel', requireAuth, async (req, res) => {
+  try {
+    const state = await getFullState();
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const userEstId = dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || null;
+    const requestedEstId = req.query.establecimiento_id ? Number(req.query.establecimiento_id) : null;
+    const estId = req.user.rol_acceso === 'SOLICITANTE_SALUD' ? Number(userEstId || 0) : Number(requestedEstId || userEstId || 0);
+    if (!estId) return res.status(400).json({ error: 'Establecimiento no asignado.' });
+    const estObj = (state.establecimientos || []).find(e => Number(e.id) === estId);
+    if (!estObj) return res.status(404).json({ error: 'Establecimiento no encontrado.' });
+
+    const cupoByIdMap = new Map((state.cupos_licencia || []).map(c => [c.id, c]));
+    const tipoByIdMap = new Map((state.tipos_licencia || []).map(t => [t.id, t]));
+    const activeAsigsByUser = new Map();
+    for (const a of state.asignaciones_licencia || []) {
+      if (a.estado !== 'ACTIVA') continue;
+      if (!activeAsigsByUser.has(a.usuario_id)) activeAsigsByUser.set(a.usuario_id, []);
+      activeAsigsByUser.get(a.usuario_id).push(a);
+    }
+
+    const filtro = String(req.query.filtro || 'TODAS').toUpperCase();
+    const rows = (state.usuarios_m365 || [])
+      .filter(u => Number(u.establecimiento_id) === estId)
+      .map(u => {
+        const asigs = activeAsigsByUser.get(u.id) || [];
+        const licNames = [];
+        let hasE3 = false;
+        let hasE1Basic = false;
+        for (const a of asigs) {
+          const cupo = cupoByIdMap.get(a.cupo_licencia_id);
+          const tipo = cupo ? tipoByIdMap.get(cupo.tipo_licencia_id) : null;
+          if (!tipo) continue;
+          licNames.push(tipo.nombre);
+          if (tipo.codigo_sku === 'O365_E3') hasE3 = true;
+          if (tipo.codigo_sku === 'O365_E1' || tipo.codigo_sku === 'M365_BUS_BASIC' || tipo.codigo_sku === 'M365_BUSINESS_BASIC') {
+            hasE1Basic = true;
+          }
+        }
+        const categoria_licencia = hasE3 ? 'E3' : hasE1Basic ? 'E1_BASIC' : 'SIN_LICENCIA';
+        return { u, licNames, categoria_licencia };
+      })
+      .filter(({ u, categoria_licencia }) => {
+        if (filtro === 'E3') return categoria_licencia === 'E3';
+        if (filtro === 'E1_BASIC') return categoria_licencia === 'E1_BASIC';
+        if (filtro === 'SIN_LICENCIA') return categoria_licencia === 'SIN_LICENCIA' && u.estado_cuenta === 'ACTIVO';
+        if (filtro === 'ACTIVOS') return u.estado_cuenta === 'ACTIVO';
+        return true;
+      })
+      .sort((a, b) => String(a.u.nombre_completo || '').localeCompare(String(b.u.nombre_completo || ''), 'es'))
+      .map(({ u, licNames }) => ({
+        Establecimiento: estObj.nombre,
+        Nombre_Completo: u.nombre_completo,
+        Correo_M365: u.email,
+        Cargo: u.cargo || '',
+        Licencia_Activa: licNames.join(' + ') || 'Sin licencia activa',
+        Estado: u.cuenta_bloqueada ? 'BLOQUEADA' : u.estado_cuenta
+      }));
+
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [{ wch: 28 }, { wch: 32 }, { wch: 34 }, { wch: 28 }, { wch: 32 }, { wch: 14 }];
+    XLSX.utils.book_append_sheet(wb, ws, 'FUNCIONARIOS_CESFAM');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const safeName = String(estObj.nombre || 'CESFAM').replace(/[^a-zA-Z0-9_-]/g, '_');
+    res.setHeader('Content-Disposition', `attachment; filename="Nomina_${safeName}_${filtro}.xlsx"`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.send(buf);
+  } catch (err) {
+    console.error('[EXPORT ESTABLECIMIENTO USUARIOS ERROR]:', err);
+    res.status(500).json({ error: 'Error exportando nómina del establecimiento.' });
+  }
+});
+
+app.put('/api/solicitudes-salud/establecimiento-usuarios/:userId/cargo', requireAuth, async (req, res) => {
+  try {
+    const userId = Number(req.params.userId);
+    const cargoNuevo = normalizeSaludTitle(req.body.cargo || '');
+    if (!cargoNuevo) {
+      return res.status(400).json({ error: 'Debe ingresar un cargo válido.' });
+    }
+
+    const state = await getFullState();
+    const target = (state.usuarios_m365 || []).find(u => Number(u.id) === userId);
+    if (!target) {
+      return res.status(404).json({ error: 'Funcionario no encontrado.' });
+    }
+
+    // Seguridad estricta: un Director solo puede actualizar cargos de su propio establecimiento
+    if (req.user.rol_acceso === 'SOLICITANTE_SALUD') {
+      const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+      const userEstId = Number(dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || 0);
+      if (!userEstId || Number(target.establecimiento_id) !== userEstId) {
+        return res.status(403).json({ error: 'Solo puede actualizar cargos de funcionarios pertenecientes a su establecimiento.' });
+      }
+    } else if (!canApproveSolicitudSalud(req.user)) {
+      return res.status(403).json({ error: 'No tiene permisos para actualizar cargos.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const pool = getPool();
+    if (isPgAvailable() && pool) {
+      await pool.query('UPDATE usuarios_m365 SET cargo = $1, updated_at = $2 WHERE id = $3', [cargoNuevo, nowIso, userId]);
+    } else {
+      const store = readLocalStore();
+      const row = (store.usuarios_m365 || []).find(u => Number(u.id) === userId);
+      if (row) {
+        row.cargo = cargoNuevo;
+        row.updated_at = nowIso;
+        writeLocalStore(store);
+      }
+    }
+    invalidateStateCache();
+
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    await registrarAuditoria(
+      req.user.username,
+      'ACTUALIZAR_CARGO_ESTABLECIMIENTO',
+      ip,
+      true,
+      `Cargo actualizado para ${target.email}: '${target.cargo || ''}' -> '${cargoNuevo}'`
+    );
+
+    res.json({
+      status: 'ok',
+      cargo: cargoNuevo,
+      message: `Cargo de ${target.nombre_completo} actualizado a "${cargoNuevo}".`
+    });
+  } catch (err) {
+    console.error('[PUT CARGO ESTABLECIMIENTO ERROR]:', err);
+    res.status(500).json({ error: 'Error al actualizar el cargo del funcionario.' });
+  }
+});
+
 app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
   try {
     const state = await getFullState();
