@@ -2324,7 +2324,7 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
         const htmlBody = `
           <div style="font-family:Segoe UI,Arial,sans-serif;color:#1e293b;max-width:640px;line-height:1.55;">
             <div style="background:#016098;color:#ffffff;padding:18px 22px;border-radius:10px 10px 0 0;">
-              <h2 style="margin:0;font-size:18px;">Credenciales de Acceso — Sistema Control Licencias M365</h2>
+              <h2 style="margin:0;font-size:18px;">${manualExiste ? 'Credenciales de Acceso y Manual de Usuario' : 'Credenciales de Acceso'} — Sistema Control Licencias M365</h2>
               <p style="margin:4px 0 0;font-size:12px;opacity:0.9;">Corporación Municipal de Desarrollo Social (CMDS Antofagasta)</p>
             </div>
             <div style="border:1px solid #e2e8f0;border-top:none;padding:22px;border-radius:0 0 10px 10px;">
@@ -2367,7 +2367,7 @@ app.post('/api/sistema-usuarios/:id/reset-password', requireAuth, requireSystemA
         await sendGraphMailWithAttachment({
           toEmails: [destinoRaw],
           ccEmails: ccBackup,
-          subject: `[CMDS] Credenciales de acceso — Sistema Control de Licencias M365`,
+          subject: `[CMDS] ${manualExiste ? 'Credenciales de acceso y Manual de Usuario' : 'Credenciales de acceso'} — Sistema Control de Licencias M365`,
           htmlBody,
           attachmentName: manualExiste ? 'Manual_Usuario_Solicitante_Salud_CMDS.pdf' : undefined,
           attachmentBuffer: manualBuffer,
