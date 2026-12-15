@@ -55,6 +55,40 @@ const LIC_LABELS: Record<string, string> = {
   M365_BUSINESS_BASIC: 'M365 Business Basic'
 };
 
+const CARGOS_SALUD_OFICIALES = [
+  'Administrativo',
+  'Asistente Social',
+  'Auxiliar de Servicio',
+  'Cirujano Dentista',
+  'Conductor',
+  'Director',
+  'Educadora de Párvulos',
+  'Enfermera',
+  'Enfermero',
+  'Fonoaudióloga',
+  'Fonoaudiólogo',
+  'Informático',
+  'Kinesióloga',
+  'Kinesiólogo',
+  'Matrona',
+  'Matrón',
+  'Médico',
+  'Nutricionista',
+  'Odontóloga',
+  'Odontólogo',
+  'Podólogo',
+  'Psicóloga',
+  'Psicólogo',
+  'Químico Farmacéutico',
+  'Radiooperador',
+  'Secretaria',
+  'TENS',
+  'TONS',
+  'Tecnólogo Médico',
+  'Terapeuta Ocupacional',
+  'Trabajadora Social'
+];
+
 export default function SolicitudesSalud() {
   const { user } = useOutletContext<{ user: UserSession }>();
   const [activeTab, setActiveTab] = useState<'BANDEJA' | 'NUEVA'>(
@@ -121,7 +155,9 @@ export default function SolicitudesSalud() {
   const [nominaEstSearch, setNominaEstSearch] = useState('');
   const [editingCargoId, setEditingCargoId] = useState<number | null>(null);
   const [editingCargoVal, setEditingCargoVal] = useState('');
+  const [editingCargoCustom, setEditingCargoCustom] = useState(false);
   const [savingCargoId, setSavingCargoId] = useState<number | null>(null);
+  const [mostrarTodosCargos, setMostrarTodosCargos] = useState(false);
 
   const showToast = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
@@ -854,11 +890,25 @@ export default function SolicitudesSalud() {
 
           {resumenEstablecimiento.top_cargos && resumenEstablecimiento.top_cargos.length > 0 && (
             <div className="pt-2 border-t border-slate-100">
-              <div className="text-[10px] font-bold uppercase text-slate-500 mb-2">
-                Principales Cargos Activos en el Establecimiento ({resumenEstablecimiento.total_cargos_distintos || resumenEstablecimiento.top_cargos.length} cargos distintos · clic para filtrar)
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Principales Cargos Activos en el Establecimiento ({resumenEstablecimiento.total_cargos_distintos || resumenEstablecimiento.top_cargos.length} cargos distintos · clic para ver nómina)
+                </div>
+                {mostrarTodosCargos && (
+                  <button
+                    type="button"
+                    onClick={() => setMostrarTodosCargos(false)}
+                    className="text-[10px] font-bold text-[#016098] hover:underline cursor-pointer"
+                  >
+                    Mostrar solo Top 6
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {resumenEstablecimiento.top_cargos.map((c: any) => (
+                {(mostrarTodosCargos && resumenEstablecimiento.todos_cargos
+                  ? resumenEstablecimiento.todos_cargos
+                  : resumenEstablecimiento.top_cargos
+                ).map((c: any) => (
                   <button
                     key={c.cargo}
                     type="button"
@@ -871,15 +921,15 @@ export default function SolicitudesSalud() {
                     </strong>
                   </button>
                 ))}
-                {resumenEstablecimiento.otros_cargos_cantidad > 0 && (
+                {!mostrarTodosCargos && resumenEstablecimiento.otros_cargos_cantidad > 0 && (
                   <button
                     type="button"
-                    onClick={() => abrirNominaEstablecimiento('ACTIVOS', '')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-50 hover:bg-slate-100 text-slate-600 border border-dashed border-slate-300 transition cursor-pointer"
-                    title="Ver todos los demás cargos activos del establecimiento"
+                    onClick={() => setMostrarTodosCargos(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-dashed border-amber-400 transition cursor-pointer"
+                    title="Desplegar resumen completo de todos los cargos del establecimiento"
                   >
-                    <span>Otros cargos</span>
-                    <strong className="px-1.5 py-0.2 rounded-full bg-slate-500 text-white text-[10px]">
+                    <span>+ Otros cargos</span>
+                    <strong className="px-1.5 py-0.2 rounded-full bg-amber-600 text-white text-[10px]">
                       {resumenEstablecimiento.otros_cargos_cantidad}
                     </strong>
                   </button>
@@ -1916,16 +1966,37 @@ export default function SolicitudesSalud() {
                             <td className="py-2.5 px-3 font-mono text-[#016098]">{u.email}</td>
                             <td className="py-2.5 px-3">
                               {editingCargoId === u.id ? (
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    type="text"
-                                    list="cargos-salud-oficiales"
-                                    value={editingCargoVal}
-                                    onChange={(e) => setEditingCargoVal(e.target.value)}
-                                    placeholder="Elige o escribe cargo..."
-                                    className="rounded-lg border border-[#016098] px-2 py-1 text-xs w-48"
-                                    autoFocus
-                                  />
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <select
+                                    value={editingCargoCustom ? '__OTRO__' : CARGOS_SALUD_OFICIALES.includes(editingCargoVal) ? editingCargoVal : '__OTRO__'}
+                                    onChange={(e) => {
+                                      if (e.target.value === '__OTRO__') {
+                                        setEditingCargoCustom(true);
+                                      } else {
+                                        setEditingCargoCustom(false);
+                                        setEditingCargoVal(e.target.value);
+                                      }
+                                    }}
+                                    className="rounded-lg border border-[#016098] bg-white px-2 py-1 text-xs font-semibold text-slate-800 max-w-[190px]"
+                                  >
+                                    <option value="">-- Seleccione Cargo --</option>
+                                    {CARGOS_SALUD_OFICIALES.map((c) => (
+                                      <option key={c} value={c}>
+                                        {c}
+                                      </option>
+                                    ))}
+                                    <option value="__OTRO__">Otro (escribir manual)...</option>
+                                  </select>
+                                  {(editingCargoCustom || (editingCargoVal && !CARGOS_SALUD_OFICIALES.includes(editingCargoVal))) && (
+                                    <input
+                                      type="text"
+                                      value={editingCargoVal}
+                                      onChange={(e) => setEditingCargoVal(e.target.value)}
+                                      placeholder="Escribe cargo..."
+                                      className="rounded-lg border border-slate-300 px-2 py-1 text-xs w-36"
+                                      autoFocus
+                                    />
+                                  )}
                                   <button
                                     type="button"
                                     disabled={savingCargoId === u.id}
@@ -1936,7 +2007,10 @@ export default function SolicitudesSalud() {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => setEditingCargoId(null)}
+                                    onClick={() => {
+                                      setEditingCargoId(null);
+                                      setEditingCargoCustom(false);
+                                    }}
                                     className="px-2 py-1 rounded-lg bg-slate-200 text-slate-700 text-[10px] font-bold cursor-pointer"
                                   >
                                     ×
@@ -1948,8 +2022,10 @@ export default function SolicitudesSalud() {
                                   <button
                                     type="button"
                                     onClick={() => {
+                                      const cur = u.cargo || '';
                                       setEditingCargoId(u.id);
-                                      setEditingCargoVal(u.cargo || '');
+                                      setEditingCargoVal(cur);
+                                      setEditingCargoCustom(Boolean(cur && !CARGOS_SALUD_OFICIALES.includes(cur)));
                                     }}
                                     className="p-1 rounded hover:bg-blue-50 text-[#016098] cursor-pointer"
                                     title="Actualizar Cargo"

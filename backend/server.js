@@ -3499,6 +3499,7 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
         licencias_basic: licBasic,
         sin_licencia: sinLicencia,
         top_cargos: topCargos,
+        todos_cargos: allCargosSorted,
         otros_cargos_cantidad: otrosCargosCantidad,
         total_cargos_distintos: allCargosSorted.length
       };
