@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { Pool, Client, types } = require('pg');
 const bcrypt = require('bcryptjs');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+require('dotenv').config({ path: path.join(__dirname, '.env'), override: true });
 
 // Convertir BIGINT (20) y NUMERIC (1700) a Number en JS
 types.setTypeParser(20, val => (val === null ? null : parseInt(val, 10)));
@@ -428,14 +428,14 @@ function writeLocalStore(data) {
 // ============================================================================
 let pgPool = null;
 let pgAvailable = false;
-const targetDbName = process.env.PG_DB || 'bd_licencias_365';
+const targetDbName = String(process.env.PG_DB || 'bd_licencias_365').trim();
 
 async function ensureDatabaseExists() {
   const adminClient = new Client({
-    host: process.env.PG_HOST || '192.168.30.47',
+    host: String(process.env.PG_HOST || '192.168.30.47').trim(),
     port: Number(process.env.PG_PORT || 5432),
-    user: process.env.PG_USER || 'cmds_admin',
-    password: process.env.PG_PASS || '',
+    user: String(process.env.PG_USER || 'cmds_admin').trim(),
+    password: String(process.env.PG_PASS || '').replace(/\r/g, ''),
     database: 'postgres',
     connectionTimeoutMillis: 12000
   });
@@ -459,10 +459,10 @@ async function initDatabase() {
     await ensureDatabaseExists();
 
     pgPool = new Pool({
-      host: process.env.PG_HOST || '192.168.30.47',
+      host: String(process.env.PG_HOST || '192.168.30.47').trim(),
       port: Number(process.env.PG_PORT || 5432),
-      user: process.env.PG_USER || 'cmds_admin',
-      password: process.env.PG_PASS || '',
+      user: String(process.env.PG_USER || 'cmds_admin').trim(),
+      password: String(process.env.PG_PASS || '').replace(/\r/g, ''),
       database: targetDbName,
       max: 15,
       idleTimeoutMillis: 30000,
