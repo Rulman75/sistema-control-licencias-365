@@ -440,13 +440,12 @@ export default function SolicitudesSalud() {
         <td style="font-family:monospace">${r.email || ''}</td>
         <td>${r.licencia_liberada || '-'}</td>
         <td>${r.motivo_liberacion || '-'}</td>
-        <td>${r.convertido_buzon_compartido ? 'Sí (5A)' : 'No'}</td>
+        <td>${r.convertido_buzon_compartido ? 'Sí' : 'No'}</td>
         <td>${r.fecha_liberacion ? new Date(r.fecha_liberacion).toLocaleDateString('es-CL') : '-'}</td>
-        <td><strong>${r.fecha_retencion_hasta ? new Date(r.fecha_retencion_hasta).toLocaleDateString('es-CL') : '-'}</strong></td>
       </tr>`
       )
       .join('');
-    win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Repositorio Cuentas Liberadas (5 Años)</title>
+    win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Repositorio Cuentas Liberadas</title>
       <style>
         body { font-family: Segoe UI, Arial, sans-serif; color: #1e293b; padding: 24px; }
         h1 { color: #b45309; font-size: 18px; margin: 0 0 4px; }
@@ -456,9 +455,9 @@ export default function SolicitudesSalud() {
         td { border-bottom: 1px solid #e2e8f0; padding: 6px; }
         tr:nth-child(even) td { background: #fffbeb; }
       </style></head><body>
-      <h1>Repositorio de Cuentas Liberadas — Retención Obligatoria 5 Años (Salud CMDS)</h1>
-      <p>Total de cuentas en resguardo: <strong>${lista.length}</strong> · Generado: ${new Date().toLocaleString('es-CL')}</p>
-      <table><thead><tr><th>#</th><th>Solicitud</th><th>Establecimiento</th><th>Funcionario</th><th>Correo M365</th><th>Licencia Liberada</th><th>Motivo</th><th>Buzón Comp.</th><th>Liberada</th><th>Retención Hasta</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <h1>Repositorio de Cuentas Liberadas (Salud CMDS)</h1>
+      <p>Total de cuentas liberadas: <strong>${lista.length}</strong> · Generado: ${new Date().toLocaleString('es-CL')}</p>
+      <table><thead><tr><th>#</th><th>Solicitud</th><th>Establecimiento</th><th>Funcionario</th><th>Correo M365</th><th>Licencia Liberada</th><th>Motivo</th><th>Buzón Comp.</th><th>Fecha Liberación</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>window.onload = function(){ window.print(); };</script>
       </body></html>`);
     win.document.close();
@@ -468,7 +467,7 @@ export default function SolicitudesSalud() {
     const tipo = String(tipoRaw || 'CREACION').toUpperCase();
     if (tipo === 'LIBERACION') {
       return {
-        label: 'Liberación (5A)',
+        label: 'Liberación',
         cls: 'bg-amber-100 text-amber-900 border-amber-300',
         headerBg: 'bg-amber-700'
       };
@@ -944,7 +943,7 @@ export default function SolicitudesSalud() {
             Solicitudes de Cuentas y Licencias Salud
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Creación de cuentas, Liberación de licencias (retención 5 años) y Traslados entre establecimientos · Flujo: Establecimiento → Dirección de Salud → TI.
+            Creación de cuentas, Liberación de licencias y Traslados entre establecimientos · Flujo: Establecimiento → Dirección de Salud → TI.
           </p>
         </div>
 
@@ -987,7 +986,7 @@ export default function SolicitudesSalud() {
             }`}
           >
             <Archive className="w-4 h-4" />
-            <span>Repositorio Liberadas 5A ({repoLiberadas.length})</span>
+            <span>Repositorio Liberadas ({repoLiberadas.length})</span>
           </button>
           {permisos.puede_exportar_ti && (
             <button
@@ -1347,7 +1346,7 @@ export default function SolicitudesSalud() {
               >
                 <option value="">Tipo: Todos</option>
                 <option value="CREACION">Creación de Cuenta</option>
-                <option value="LIBERACION">Liberación de Licencia (5A)</option>
+                <option value="LIBERACION">Liberación de Licencia</option>
                 <option value="TRASLADO">Traslado de Establecimiento</option>
               </select>
               <select
@@ -1427,7 +1426,7 @@ export default function SolicitudesSalud() {
                         <td className="py-3 px-4">
                           {tipoSol === 'LIBERACION' ? (
                             <span className="text-[11px] font-semibold text-amber-800">
-                              Desactivar + Liberar (5A)
+                              Desactivar + Liberar licencia
                             </span>
                           ) : tipoSol === 'TRASLADO' ? (
                             <span className="text-[11px] font-semibold text-violet-800">
@@ -1528,10 +1527,10 @@ export default function SolicitudesSalud() {
             >
               <div className="flex items-center gap-2 text-sm font-extrabold text-amber-900">
                 <UserMinus className="w-4 h-4 text-amber-600" />
-                <span>2. Liberación de Licencia (5 Años)</span>
+                <span>2. Liberación de Licencia</span>
               </div>
               <p className="text-[11px] text-slate-600 mt-1">
-                Desactivar cuenta y liberar licencia manteniendo respaldo sin eliminar por 5 años.
+                Desactivar cuenta y liberar la licencia asignada para reasignarla a otro funcionario.
               </p>
             </button>
 
@@ -1785,9 +1784,8 @@ export default function SolicitudesSalud() {
               <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
                 <Archive className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <div>
-                  <strong>Política de Retención de 5 Años:</strong> Al aprobar y ejecutar una liberación, la cuenta{' '}
-                  <strong>NO se elimina de Microsoft 365</strong>. TI bloquea el inicio de sesión, convierte el buzón a compartido (resguardo 5 años sin costo de licencia) y libera la licencia para otro funcionario. Todo queda registrado en el{' '}
-                  <strong>Repositorio Liberadas 5A</strong>.
+                  <strong>Liberación de Licencia:</strong> Al aprobar y ejecutar esta solicitud, TI desactiva el acceso de la cuenta y libera la licencia para otro funcionario, conservando el historial en el{' '}
+                  <strong>Repositorio de Cuentas Liberadas</strong>.
                 </div>
               </div>
 
@@ -1896,7 +1894,7 @@ export default function SolicitudesSalud() {
                           <th className="py-2.5 px-3">Funcionario / Correo</th>
                           <th className="py-2.5 px-3">Licencia Actual</th>
                           <th className="py-2.5 px-3">Motivo de Liberación</th>
-                          <th className="py-2.5 px-3 text-center">Buzón Compartido (5A)</th>
+                          <th className="py-2.5 px-3 text-center">Buzón Compartido</th>
                           <th className="py-2.5 px-3 text-center">Quitar</th>
                         </tr>
                       </thead>
@@ -1960,7 +1958,7 @@ export default function SolicitudesSalud() {
                 )}
                 <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500">
-                    Flujo: Establecimiento solicita → Dirección de Salud aprueba → TI libera licencia en M365 y registra en Repositorio 5 Años.
+                    Flujo: Establecimiento solicita → Dirección de Salud aprueba → TI libera licencia en M365 y registra en Repositorio.
                   </span>
                   <button
                     type="submit"
@@ -2235,10 +2233,10 @@ export default function SolicitudesSalud() {
                 <div>
                   <h2 className="text-sm font-extrabold text-amber-950 flex items-center gap-1.5">
                     <Archive className="w-4 h-4 text-amber-700" />
-                    <span>Repositorio de Cuentas Liberadas — Retención Obligatoria 5 Años</span>
+                    <span>Repositorio de Cuentas Liberadas</span>
                   </h2>
                   <p className="text-[11px] text-amber-800 mt-0.5">
-                    Trazabilidad histórica de cuentas desactivadas cuya licencia fue liberada. Estas cuentas permanecen en Microsoft 365 sin eliminar durante 5 años.
+                    Trazabilidad histórica de cuentas desactivadas cuya licencia fue liberada en el área de Salud.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2284,9 +2282,8 @@ export default function SolicitudesSalud() {
                         <th className="py-2.5 px-3">Funcionario / Correo</th>
                         <th className="py-2.5 px-3">Licencia Liberada</th>
                         <th className="py-2.5 px-3">Motivo</th>
-                        <th className="py-2.5 px-3 text-center">Buzón 5A</th>
-                        <th className="py-2.5 px-3">Liberación</th>
-                        <th className="py-2.5 px-3">Retención Hasta</th>
+                        <th className="py-2.5 px-3 text-center">Buzón</th>
+                        <th className="py-2.5 px-3">Fecha Liberación</th>
                         <th className="py-2.5 px-3">Aprobó / Ejecutó TI</th>
                       </tr>
                     </thead>
@@ -2314,9 +2311,6 @@ export default function SolicitudesSalud() {
                           </td>
                           <td className="py-2.5 px-3 text-slate-600">
                             {r.fecha_liberacion ? new Date(r.fecha_liberacion).toLocaleDateString('es-CL') : '-'}
-                          </td>
-                          <td className="py-2.5 px-3 font-extrabold text-amber-900">
-                            {r.fecha_retencion_hasta ? new Date(r.fecha_retencion_hasta).toLocaleDateString('es-CL') : '-'}
                           </td>
                           <td className="py-2.5 px-3 text-[11px] text-slate-600">
                             <div>Apr: {r.aprobador_nombre || '-'}</div>
@@ -2425,13 +2419,13 @@ export default function SolicitudesSalud() {
                       <Terminal className="w-4 h-4" />
                       <span>
                         {tipoSol === 'LIBERACION'
-                          ? 'Panel TI — Liberación de Licencias en Microsoft 365 (Retención 5 Años)'
+                          ? 'Panel TI — Liberación de Licencias en Microsoft 365'
                           : 'Panel TI — Actualización de Establecimiento en Microsoft 365'}
                       </span>
                     </div>
                     <p className="text-xs text-slate-700">
                       {tipoSol === 'LIBERACION'
-                        ? '1. Descarga y ejecuta el script PowerShell oficial en tu estación TI (Fase 1 convierte a Buzón Compartido en Exchange Online sin eliminar la cuenta; Fase 2 bloquea el inicio de sesión y remueve la licencia en Microsoft Graph). 2. Luego presiona "Marcar Liberación Completada" para registrar el respaldo de 5 años en el Repositorio y notificar al Director.'
+                        ? '1. Descarga y ejecuta el script PowerShell oficial en tu estación TI (Fase 1 convierte a Buzón Compartido en Exchange Online sin eliminar la cuenta; Fase 2 bloquea el inicio de sesión y remueve la licencia en Microsoft Graph). 2. Luego presiona "Marcar Liberación Completada" para registrar el movimiento en el Repositorio y notificar al Director.'
                         : '1. Descarga y ejecuta el script PowerShell para actualizar Department y OfficeLocation en Microsoft Entra ID (la cuenta conserva su correo y licencia). 2. Luego presiona "Marcar Traslado Completado" para actualizar el establecimiento en el sistema y notificar por correo.'}
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2473,7 +2467,7 @@ export default function SolicitudesSalud() {
                             {processingAction
                               ? 'Procesando...'
                               : tipoSol === 'LIBERACION'
-                              ? 'Marcar Liberación Completada (Repositorio 5A + Correo)'
+                              ? 'Marcar Liberación Completada (Repositorio + Correo)'
                               : 'Marcar Traslado Completado (Actualizar BD + Correo)'}
                           </span>
                         </button>
@@ -2766,7 +2760,7 @@ export default function SolicitudesSalud() {
                           <th className="py-2.5 px-3">Licencia a Liberar</th>
                         )}
                         <th className="py-2.5 px-3">Motivo</th>
-                        {tipoSol === 'LIBERACION' && <th className="py-2.5 px-3 text-center">Buzón 5A</th>}
+                        {tipoSol === 'LIBERACION' && <th className="py-2.5 px-3 text-center">Buzón</th>}
                         <th className="py-2.5 px-3 text-center">Estado Ítem</th>
                       </tr>
                     </thead>

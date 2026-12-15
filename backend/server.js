@@ -3524,9 +3524,8 @@ app.get('/api/solicitudes-salud/repositorio-liberadas/export-excel', requireAuth
       Cargo: r.cargo || '',
       Licencia_Liberada: r.licencia_liberada || '',
       Motivo_Liberacion: r.motivo_liberacion || '',
-      Buzon_Compartido_5_Anos: r.convertido_buzon_compartido ? 'SI' : 'NO',
+      Buzon_Compartido: r.convertido_buzon_compartido ? 'SI' : 'NO',
       Fecha_Liberacion: r.fecha_liberacion ? new Date(r.fecha_liberacion).toLocaleDateString('es-CL') : '',
-      Retencion_Minima_Hasta: r.fecha_retencion_hasta ? new Date(r.fecha_retencion_hasta).toLocaleDateString('es-CL') : '',
       Solicitado_Por: r.solicitante_nombre || '',
       Aprobado_Por: r.aprobador_nombre || '',
       Ejecutado_Por_TI: r.ejecutor_ti_nombre || '',
@@ -3536,9 +3535,9 @@ app.get('/api/solicitudes-salud/repositorio-liberadas/export-excel', requireAuth
     const ws = XLSX.utils.json_to_sheet(data);
     ws['!cols'] = [
       { wch: 20 }, { wch: 28 }, { wch: 30 }, { wch: 30 }, { wch: 22 }, { wch: 24 },
-      { wch: 28 }, { wch: 22 }, { wch: 16 }, { wch: 20 }, { wch: 24 }, { wch: 24 }, { wch: 24 }, { wch: 32 }
+      { wch: 28 }, { wch: 18 }, { wch: 16 }, { wch: 24 }, { wch: 24 }, { wch: 24 }, { wch: 32 }
     ];
-    XLSX.utils.book_append_sheet(wb, ws, 'REPOSITORIO_LIBERADAS_5A');
+    XLSX.utils.book_append_sheet(wb, ws, 'REPOSITORIO_LIBERADAS');
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
     res.setHeader('Content-Disposition', 'attachment; filename="Repositorio_Cuentas_Liberadas_Salud_CMDS.xlsx"');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -3665,11 +3664,11 @@ app.post('/api/solicitudes-salud/liberacion', requireAuth, requirePostgresForWri
           subject: `[CMDS Salud — Liberación de Licencia] Nueva Solicitud ${createdSol.codigo_solicitud} (${estObj.nombre})`,
           htmlBody: `<div style="font-family:Segoe UI,Arial,sans-serif;color:#1e293b;max-width:660px;line-height:1.5;">
             <div style="background:#b45309;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0;">
-              <h2 style="margin:0;font-size:17px;">Nueva Solicitud de Liberación de Licencia (Retención 5 Años)</h2>
+              <h2 style="margin:0;font-size:17px;">Nueva Solicitud de Liberación de Licencia</h2>
               <p style="margin:4px 0 0;font-size:12px;opacity:.9;">${createdSol.codigo_solicitud} — ${estObj.nombre}</p>
             </div>
             <div style="border:1px solid #e2e8f0;border-top:none;padding:18px 20px;border-radius:0 0 10px 10px;">
-              <p>Se ha ingresado una solicitud de <strong>desactivación y liberación de licencia</strong> (manteniendo la cuenta sin eliminar por 5 años):</p>
+              <p>Se ha ingresado una solicitud de <strong>desactivación de cuenta y liberación de licencia</strong>:</p>
               <ul style="background:#f8fafc;padding:12px 24px;border-radius:8px;border:1px solid #e2e8f0;font-size:13px;">
                 <li><strong>Establecimiento:</strong> ${estObj.nombre}</li>
                 <li><strong>Solicitado por:</strong> ${req.user.nombre_completo} (${req.user.username})</li>
@@ -4923,7 +4922,7 @@ app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAd
 
     const obsDefault =
       tipoSol === 'LIBERACION'
-        ? `Liberación ejecutada en M365 y registrada en Repositorio con retención de 5 años (${aprobItems.length} cuenta(s))`
+        ? `Liberación ejecutada en M365 y registrada en el Repositorio de Cuentas Liberadas (${aprobItems.length} cuenta(s))`
         : tipoSol === 'TRASLADO'
         ? `Traslado de establecimiento ejecutado (${aprobItems.length} funcionario(s))`
         : 'Importación completada en Centro de Administración Microsoft 365';
@@ -4991,7 +4990,7 @@ app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAd
                 it.nombre_completo,
                 it.licencia_actual || 'Licencia Salud',
                 it.establecimiento_origen_nombre || sol.establecimiento_nombre || '',
-                `Liberación con retención 5 años — ${it.motivo_solicitud || ''}`,
+                `Liberación de licencia — ${it.motivo_solicitud || ''}`,
                 sol.codigo_solicitud,
                 req.user.username,
                 nowIso
@@ -5045,7 +5044,7 @@ app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAd
           const toDir = parseEmailList(sol.solicitante_email || sol.solicitante_username);
           const ccList = parseEmailList(cfg.correos_cc_credenciales);
           if (toDir.length === 0) return;
-          const titulo = tipoSol === 'LIBERACION' ? 'Liberación de Licencias Completada (Retención 5 Años)' : 'Traslado de Establecimiento Completado';
+          const titulo = tipoSol === 'LIBERACION' ? 'Liberación de Licencias Completada' : 'Traslado de Establecimiento Completado';
           const listaHtml = aprobItems
             .map(it =>
               tipoSol === 'LIBERACION'
@@ -5068,7 +5067,7 @@ app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAd
                 <ul style="background:#f8fafc;padding:12px 24px;border-radius:8px;border:1px solid #e2e8f0;font-size:13px;">${listaHtml}</ul>
                 ${
                   tipoSol === 'LIBERACION'
-                    ? '<p style="font-size:12px;color:#475569;">Las cuentas quedaron registradas en el <strong>Repositorio de Cuentas Liberadas</strong> con retención obligatoria de 5 años sin eliminación.</p>'
+                    ? '<p style="font-size:12px;color:#475569;">Las cuentas quedaron registradas en el <strong>Repositorio de Cuentas Liberadas</strong> del sistema.</p>'
                     : '<p style="font-size:12px;color:#475569;">Los funcionarios conservan exactamente su mismo correo <code>@cmds-salud.cl</code> y su licencia asignada en el nuevo establecimiento.</p>'
                 }
               </div></div>`
@@ -5081,7 +5080,7 @@ app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAd
       status: 'ok',
       message:
         tipoSol === 'LIBERACION'
-          ? `Solicitud ${sol.codigo_solicitud} completada: ${aprobItems.length} cuenta(s) registradas en el Repositorio de Cuentas Liberadas (retención 5 años) y Director notificado.`
+          ? `Solicitud ${sol.codigo_solicitud} completada: ${aprobItems.length} cuenta(s) registradas en el Repositorio de Cuentas Liberadas y Director notificado.`
           : tipoSol === 'TRASLADO'
           ? `Traslado ${sol.codigo_solicitud} completado: ${aprobItems.length} funcionario(s) actualizados al nuevo establecimiento en PostgreSQL y Director notificado.`
           : 'Solicitud marcada como COMPLETADA. Las nuevas cuentas aparecerán automáticamente en la próxima sincronización con Microsoft 365.'
