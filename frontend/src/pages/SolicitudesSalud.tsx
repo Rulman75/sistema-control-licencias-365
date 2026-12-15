@@ -461,9 +461,9 @@ export default function SolicitudesSalud() {
     }
   };
 
-  const abrirNominaEstablecimiento = async (filtro: string) => {
+  const abrirNominaEstablecimiento = async (filtro: string, initialSearch = '') => {
     setNominaEstFiltro(filtro);
-    setNominaEstSearch('');
+    setNominaEstSearch(initialSearch);
     setEditingCargoId(null);
     setShowNominaEstModal(true);
     setNominaEstLoading(true);
@@ -855,20 +855,35 @@ export default function SolicitudesSalud() {
           {resumenEstablecimiento.top_cargos && resumenEstablecimiento.top_cargos.length > 0 && (
             <div className="pt-2 border-t border-slate-100">
               <div className="text-[10px] font-bold uppercase text-slate-500 mb-2">
-                Principales Cargos Activos en el Establecimiento
+                Principales Cargos Activos en el Establecimiento ({resumenEstablecimiento.total_cargos_distintos || resumenEstablecimiento.top_cargos.length} cargos distintos · clic para filtrar)
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {resumenEstablecimiento.top_cargos.map((c: any) => (
-                  <span
+                  <button
                     key={c.cargo}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200"
+                    type="button"
+                    onClick={() => abrirNominaEstablecimiento('ACTIVOS', c.cargo)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 hover:bg-blue-50 text-slate-700 border border-slate-200 hover:border-[#016098] transition cursor-pointer"
                   >
                     <span>{c.cargo}</span>
                     <strong className="px-1.5 py-0.2 rounded-full bg-[#016098] text-white text-[10px]">
                       {c.cantidad}
                     </strong>
-                  </span>
+                  </button>
                 ))}
+                {resumenEstablecimiento.otros_cargos_cantidad > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => abrirNominaEstablecimiento('ACTIVOS', '')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-50 hover:bg-slate-100 text-slate-600 border border-dashed border-slate-300 transition cursor-pointer"
+                    title="Ver todos los demás cargos activos del establecimiento"
+                  >
+                    <span>Otros cargos</span>
+                    <strong className="px-1.5 py-0.2 rounded-full bg-slate-500 text-white text-[10px]">
+                      {resumenEstablecimiento.otros_cargos_cantidad}
+                    </strong>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -1904,9 +1919,11 @@ export default function SolicitudesSalud() {
                                 <div className="flex items-center gap-1.5">
                                   <input
                                     type="text"
+                                    list="cargos-salud-oficiales"
                                     value={editingCargoVal}
                                     onChange={(e) => setEditingCargoVal(e.target.value)}
-                                    className="rounded-lg border border-[#016098] px-2 py-1 text-xs w-44"
+                                    placeholder="Elige o escribe cargo..."
+                                    className="rounded-lg border border-[#016098] px-2 py-1 text-xs w-48"
                                     autoFocus
                                   />
                                   <button
@@ -1961,6 +1978,43 @@ export default function SolicitudesSalud() {
                       </tbody>
                     </table>
                   )}
+                  <datalist id="cargos-salud-oficiales">
+                    {[
+                      'Administrativo',
+                      'Asistente Social',
+                      'Auxiliar de Servicio',
+                      'Cirujano Dentista',
+                      'Conductor',
+                      'Director',
+                      'Educadora de Párvulos',
+                      'Enfermera',
+                      'Enfermero',
+                      'Fonoaudióloga',
+                      'Fonoaudiólogo',
+                      'Informático',
+                      'Kinesióloga',
+                      'Kinesiólogo',
+                      'Matrona',
+                      'Matrón',
+                      'Médico',
+                      'Nutricionista',
+                      'Odontóloga',
+                      'Odontólogo',
+                      'Podólogo',
+                      'Psicóloga',
+                      'Psicólogo',
+                      'Químico Farmacéutico',
+                      'Radiooperador',
+                      'Secretaria',
+                      'TENS',
+                      'TONS',
+                      'Tecnólogo Médico',
+                      'Terapeuta Ocupacional',
+                      'Trabajadora Social'
+                    ].map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
                 </div>
               </div>
             </div>

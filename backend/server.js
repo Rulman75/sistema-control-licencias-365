@@ -3479,10 +3479,12 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
         }
       }
 
-      const topCargos = Object.entries(cargosCount)
+      const allCargosSorted = Object.entries(cargosCount)
         .map(([cargo, cantidad]) => ({ cargo, cantidad }))
-        .sort((a, b) => b.cantidad - a.cantidad)
-        .slice(0, 6);
+        .sort((a, b) => b.cantidad - a.cantidad);
+      const topCargos = allCargosSorted.slice(0, 6);
+      const topSum = topCargos.reduce((acc, c) => acc + c.cantidad, 0);
+      const otrosCargosCantidad = Math.max(0, activos - topSum);
 
       resumenEstablecimiento = {
         establecimiento_id: establecimientoAsignado.id,
@@ -3496,7 +3498,9 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
         licencias_e1: licE1,
         licencias_basic: licBasic,
         sin_licencia: sinLicencia,
-        top_cargos: topCargos
+        top_cargos: topCargos,
+        otros_cargos_cantidad: otrosCargosCantidad,
+        total_cargos_distintos: allCargosSorted.length
       };
     }
 
