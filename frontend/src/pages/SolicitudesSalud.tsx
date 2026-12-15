@@ -19,7 +19,12 @@ import {
   ShieldCheck,
   Bell,
   Printer,
-  Edit3
+  Edit3,
+  UserMinus,
+  ArrowRightLeft,
+  Archive,
+  Terminal,
+  Search
 } from 'lucide-react';
 import { api, UserSession } from '../api';
 
@@ -89,11 +94,22 @@ const CARGOS_SALUD_OFICIALES = [
   'Trabajadora Social'
 ];
 
+const MOTIVOS_LIBERACION = [
+  'Renuncia voluntaria',
+  'Término de contrato / reemplazo',
+  'Desvinculación',
+  'Jubilación',
+  'Licencia médica prolongada',
+  'Cambio de funciones (sin correo)',
+  'Otro motivo'
+];
+
 export default function SolicitudesSalud() {
   const { user } = useOutletContext<{ user: UserSession }>();
-  const [activeTab, setActiveTab] = useState<'BANDEJA' | 'NUEVA'>(
+  const [activeTab, setActiveTab] = useState<'BANDEJA' | 'NUEVA' | 'REPOSITORIO'>(
     user?.rol_acceso === 'SOLICITANTE_SALUD' ? 'NUEVA' : 'BANDEJA'
   );
+  const [tipoNuevaSol, setTipoNuevaSol] = useState<'CREACION' | 'LIBERACION' | 'TRASLADO'>('CREACION');
 
   const [solicitudes, setSolicitudes] = useState<any[]>([]);
   const [establecimientosSalud, setEstablecimientosSalud] = useState<any[]>([]);
@@ -108,8 +124,25 @@ export default function SolicitudesSalud() {
   });
   const [loading, setLoading] = useState(true);
   const [filtroEstado, setFiltroEstado] = useState<string>('');
+  const [filtroTipo, setFiltroTipo] = useState<string>('');
   const [busqueda, setBusqueda] = useState<string>('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Estado formulario Liberación / Traslado (buscador de funcionarios activos)
+  const [searchFuncQ, setSearchFuncQ] = useState('');
+  const [searchFuncResults, setSearchFuncResults] = useState<any[]>([]);
+  const [searchFuncLoading, setSearchFuncLoading] = useState(false);
+  const [itemsLiberacion, setItemsLiberacion] = useState<any[]>([]);
+  const [modoTraslado, setModoTraslado] = useState<'SALIDA' | 'RECEPCION' | 'TODOS'>(
+    user?.rol_acceso === 'SOLICITANTE_SALUD' ? 'SALIDA' : 'TODOS'
+  );
+  const [ejecucionDirectaTraslado, setEjecucionDirectaTraslado] = useState(false);
+  const [itemsTraslado, setItemsTraslado] = useState<any[]>([]);
+
+  // Estado Pestaña Repositorio Cuentas Liberadas (Retención 5 Años)
+  const [repoLiberadas, setRepoLiberadas] = useState<any[]>([]);
+  const [repoLoading, setRepoLoading] = useState(false);
+  const [repoSearch, setRepoSearch] = useState('');
 
   // Estado formulario Nueva Solicitud
   const [estSeleccionado, setEstSeleccionado] = useState<string>(
@@ -195,9 +228,264 @@ export default function SolicitudesSalud() {
     }
   };
 
+  const cargarRepositorioLiberadas = async () => {
+    setRepoLoading(true);
+    try {
+      const res = await api.get('/solicitudes-salud/repositorio-liberadas');
+      setRepoLiberadas(res.data.registros || []);
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error cargando el repositorio de cuentas liberadas.');
+    } finally {
+      setRepoLoading(false);
+    }
+  };
+
   useEffect(() => {
     cargarSolicitudes();
+    cargarRepositorioLiberadas();
   }, []);
+
+  const buscarFuncionariosSalud = async (q: string, modo: 'PROPIO' | 'OTROS' | 'TODOS') => {
+    setSearchFuncLoading(true);
+    try {
+      const res = await api.get('/solicitudes-salud/buscar-funcionarios', {
+        params: { q, modo }
+      });
+      setSearchFuncResults(res.data.funcionarios || []);
+    } catch {
+      setSearchFuncResults([]);
+    } finally {
+      setSearchFuncLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'NUEVA' || tipoNuevaSol === 'CREACION') return;
+    const modoApi: 'PROPIO' | 'OTROS' | 'TODOS' =
+      tipoNuevaSol === 'LIBERACION'
+        ? user?.rol_acceso === 'SOLICITANTE_SALUD'
+          ? 'PROPIO'
+          : 'TODOS'
+        : modoTraslado === 'SALIDA'
+        ? 'PROPIO'
+        : modoTraslado === 'RECEPCION'
+        ? 'OTROS'
+        : 'TODOS';
+    const timer = setTimeout(() => {
+      buscarFuncionariosSalud(searchFuncQ, modoApi);
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [activeTab, tipoNuevaSol, modoTraslado, searchFuncQ]);
+
+  const agregarALiberacion = (func: any) => {
+    if (itemsLiberacion.some((x) => x.usuario_m365_id === func.id)) return;
+    setItemsLiberacion((prev) => [
+      ...prev,
+      {
+        usuario_m365_id: func.id,
+        nombre_completo: func.nombre_completo,
+        email: func.email,
+        cargo: func.cargo || '',
+        licencia_actual: func.licencia_actual || 'Sin licencia activa',
+        establecimiento_nombre: func.establecimiento_nombre || '',
+        motivo_solicitud: 'Término de contrato / reemplazo',
+        convertir_buzon_compartido: true
+      }
+    ]);
+  };
+
+  const agregarATraslado = (func: any) => {
+    if (itemsTraslado.some((x) => x.usuario_m365_id === func.id)) return;
+    const defaultDestino =
+      modoTraslado === 'RECEPCION' && (establecimientoAsignado?.id || estSeleccionado)
+        ? String(establecimientoAsignado?.id || estSeleccionado)
+        : '';
+    setItemsTraslado((prev) => [
+      ...prev,
+      {
+        usuario_m365_id: func.id,
+        nombre_completo: func.nombre_completo,
+        email: func.email,
+        cargo: func.cargo || '',
+        licencia_actual: func.licencia_actual || 'Sin licencia activa',
+        establecimiento_origen_id: func.establecimiento_id || null,
+        establecimiento_origen_nombre: func.establecimiento_nombre || 'Sin Establecimiento',
+        establecimiento_destino_id: defaultDestino,
+        motivo_solicitud: 'Traslado de funcionario manteniendo cuenta y licencia'
+      }
+    ]);
+  };
+
+  const handleEnviarLiberacion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!estSeleccionado && user?.rol_acceso !== 'SOLICITANTE_SALUD') {
+      showToast('err', 'Debe seleccionar el establecimiento de Salud.');
+      return;
+    }
+    if (itemsLiberacion.length === 0) {
+      showToast('err', 'Debe agregar al menos un funcionario para liberar su licencia.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await api.post('/solicitudes-salud/liberacion', {
+        establecimiento_id: estSeleccionado ? Number(estSeleccionado) : undefined,
+        observacion_solicitante: obsSolicitante,
+        items: itemsLiberacion.map((it) => ({
+          usuario_m365_id: it.usuario_m365_id,
+          motivo_solicitud: it.motivo_solicitud,
+          convertir_buzon_compartido: it.convertir_buzon_compartido
+        }))
+      });
+      showToast('ok', res.data.message);
+      setItemsLiberacion([]);
+      setObsSolicitante('');
+      setSearchFuncQ('');
+      setActiveTab('BANDEJA');
+      await cargarSolicitudes();
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error enviando solicitud de liberación.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleEnviarTraslado = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (itemsTraslado.length === 0) {
+      showToast('err', 'Debe agregar al menos un funcionario para trasladar.');
+      return;
+    }
+    const sinDestino = itemsTraslado.find((it) => !it.establecimiento_destino_id);
+    if (sinDestino) {
+      showToast('err', `Debe seleccionar el establecimiento de destino para ${sinDestino.nombre_completo}.`);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await api.post('/solicitudes-salud/traslado', {
+        observacion_solicitante: obsSolicitante,
+        ejecucion_directa: user?.rol_acceso === 'ADMIN_SISTEMA' && ejecucionDirectaTraslado,
+        items: itemsTraslado.map((it) => ({
+          usuario_m365_id: it.usuario_m365_id,
+          establecimiento_destino_id: Number(it.establecimiento_destino_id),
+          motivo_solicitud: it.motivo_solicitud
+        }))
+      });
+      showToast('ok', res.data.message);
+      setItemsTraslado([]);
+      setObsSolicitante('');
+      setSearchFuncQ('');
+      setEjecucionDirectaTraslado(false);
+      setActiveTab('BANDEJA');
+      await cargarSolicitudes();
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error enviando solicitud de traslado.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const descargarScriptPs1 = async (sol: any) => {
+    try {
+      const res = await api.get(`/solicitudes-salud/${sol.id}/export-ps1`, {
+        responseType: 'blob'
+      });
+      const tipo = String(sol.tipo_solicitud || 'CREACION').toUpperCase();
+      const fname =
+        tipo === 'LIBERACION'
+          ? `Liberar_Licencias_${sol.codigo_solicitud}.ps1`
+          : `Trasladar_Establecimiento_${sol.codigo_solicitud}.ps1`;
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'text/plain;charset=utf-8;' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.setAttribute('download', fname);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('ok', `Script PowerShell "${fname}" descargado.`);
+    } catch (err: any) {
+      showToast('err', err.response?.data?.error || 'Error descargando script PowerShell.');
+    }
+  };
+
+  const exportarRepositorioExcel = async () => {
+    try {
+      const res = await api.get('/solicitudes-salud/repositorio-liberadas/export-excel', {
+        responseType: 'blob'
+      });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.setAttribute('download', 'Repositorio_Cuentas_Liberadas_Salud_CMDS.xlsx');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      showToast('err', 'Error exportando el repositorio a Excel.');
+    }
+  };
+
+  const imprimirRepositorioPdf = (lista: any[]) => {
+    const win = window.open('', '_blank', 'width=1100,height=780');
+    if (!win) return;
+    const rowsHtml = lista
+      .map(
+        (r, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td style="font-family:monospace">${r.codigo_solicitud || ''}</td>
+        <td>${r.establecimiento_nombre || ''}</td>
+        <td><strong>${r.nombre_completo || ''}</strong></td>
+        <td style="font-family:monospace">${r.email || ''}</td>
+        <td>${r.licencia_liberada || '-'}</td>
+        <td>${r.motivo_liberacion || '-'}</td>
+        <td>${r.convertido_buzon_compartido ? 'Sí (5A)' : 'No'}</td>
+        <td>${r.fecha_liberacion ? new Date(r.fecha_liberacion).toLocaleDateString('es-CL') : '-'}</td>
+        <td><strong>${r.fecha_retencion_hasta ? new Date(r.fecha_retencion_hasta).toLocaleDateString('es-CL') : '-'}</strong></td>
+      </tr>`
+      )
+      .join('');
+    win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Repositorio Cuentas Liberadas (5 Años)</title>
+      <style>
+        body { font-family: Segoe UI, Arial, sans-serif; color: #1e293b; padding: 24px; }
+        h1 { color: #b45309; font-size: 18px; margin: 0 0 4px; }
+        p { color: #64748b; font-size: 12px; margin: 0 0 16px; }
+        table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+        th { background: #b45309; color: #fff; text-align: left; padding: 7px 6px; }
+        td { border-bottom: 1px solid #e2e8f0; padding: 6px; }
+        tr:nth-child(even) td { background: #fffbeb; }
+      </style></head><body>
+      <h1>Repositorio de Cuentas Liberadas — Retención Obligatoria 5 Años (Salud CMDS)</h1>
+      <p>Total de cuentas en resguardo: <strong>${lista.length}</strong> · Generado: ${new Date().toLocaleString('es-CL')}</p>
+      <table><thead><tr><th>#</th><th>Solicitud</th><th>Establecimiento</th><th>Funcionario</th><th>Correo M365</th><th>Licencia Liberada</th><th>Motivo</th><th>Buzón Comp.</th><th>Liberada</th><th>Retención Hasta</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <script>window.onload = function(){ window.print(); };</script>
+      </body></html>`);
+    win.document.close();
+  };
+
+  const getTipoBadge = (tipoRaw?: string) => {
+    const tipo = String(tipoRaw || 'CREACION').toUpperCase();
+    if (tipo === 'LIBERACION') {
+      return {
+        label: 'Liberación (5A)',
+        cls: 'bg-amber-100 text-amber-900 border-amber-300',
+        headerBg: 'bg-amber-700'
+      };
+    }
+    if (tipo === 'TRASLADO') {
+      return {
+        label: 'Traslado CESFAM',
+        cls: 'bg-violet-100 text-violet-900 border-violet-300',
+        headerBg: 'bg-violet-700'
+      };
+    }
+    return {
+      label: 'Creación Cuenta',
+      cls: 'bg-teal-100 text-teal-900 border-teal-300',
+      headerBg: 'bg-[#016098]'
+    };
+  };
 
   const descargarPlantilla = async () => {
     try {
@@ -359,6 +647,7 @@ export default function SolicitudesSalud() {
       showToast('ok', res.data.message);
       setSelectedSol(null);
       await cargarSolicitudes();
+      await cargarRepositorioLiberadas();
     } catch (err: any) {
       showToast('err', err.response?.data?.error || 'Error al revisar la solicitud.');
     } finally {
@@ -400,6 +689,7 @@ export default function SolicitudesSalud() {
       showToast('ok', res.data.message);
       setSelectedSol(null);
       await cargarSolicitudes();
+      await cargarRepositorioLiberadas();
     } catch (err: any) {
       showToast('err', err.response?.data?.error || 'Error marcando la solicitud como completada.');
     } finally {
@@ -615,6 +905,8 @@ export default function SolicitudesSalud() {
 
   const solicitudesFiltradas = solicitudes.filter((s) => {
     if (filtroEstado && s.estado !== filtroEstado) return false;
+    const tipoSol = String(s.tipo_solicitud || 'CREACION').toUpperCase();
+    if (filtroTipo && tipoSol !== filtroTipo) return false;
     if (busqueda.trim()) {
       const q = busqueda.trim().toLowerCase();
       const matchHead =
@@ -625,7 +917,9 @@ export default function SolicitudesSalud() {
         (it: any) =>
           String(it.nombre_completo || '').toLowerCase().includes(q) ||
           String(it.correo_sugerido || '').toLowerCase().includes(q) ||
-          String(it.rut || '').toLowerCase().includes(q)
+          String(it.rut || '').toLowerCase().includes(q) ||
+          String(it.establecimiento_origen_nombre || '').toLowerCase().includes(q) ||
+          String(it.establecimiento_destino_nombre || '').toLowerCase().includes(q)
       );
       if (!matchHead && !matchItem) return false;
     }
@@ -647,10 +941,10 @@ export default function SolicitudesSalud() {
             <span>Flujo Oficial Área de Salud (@cmds-salud.cl)</span>
           </div>
           <h1 className="text-2xl font-extrabold text-[#016098]">
-            Solicitudes de Creación de Cuentas Salud
+            Solicitudes de Cuentas y Licencias Salud
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            1. Establecimiento solicita (manual o Excel masivo) → 2. Dirección de Salud aprueba → 3. TI descarga CSV oficial para Microsoft 365.
+            Creación de cuentas, Liberación de licencias (retención 5 años) y Traslados entre establecimientos · Flujo: Establecimiento → Dirección de Salud → TI.
           </p>
         </div>
 
@@ -664,7 +958,7 @@ export default function SolicitudesSalud() {
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Bandeja de Solicitudes ({solicitudes.length})
+            Bandeja ({solicitudes.length})
           </button>
           {permisos.puede_crear && (
             <button
@@ -677,9 +971,24 @@ export default function SolicitudesSalud() {
               }`}
             >
               <UserPlus className="w-4 h-4" />
-              <span>Nueva Solicitud (Manual / Excel)</span>
+              <span>Nueva Solicitud</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('REPOSITORIO');
+              cargarRepositorioLiberadas();
+            }}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+              activeTab === 'REPOSITORIO'
+                ? 'bg-amber-600 text-white shadow'
+                : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+            }`}
+          >
+            <Archive className="w-4 h-4" />
+            <span>Repositorio Liberadas 5A ({repoLiberadas.length})</span>
+          </button>
           {permisos.puede_exportar_ti && (
             <button
               type="button"
@@ -1030,7 +1339,17 @@ export default function SolicitudesSalud() {
               placeholder="Buscar por código, CESFAM, solicitante, RUT o correo..."
               className="w-full md:w-96 rounded-xl border border-slate-300 px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#016098]"
             />
-            <div className="flex items-center gap-2 w-full md:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+              <select
+                value={filtroTipo}
+                onChange={(e) => setFiltroTipo(e.target.value)}
+                className="flex-1 md:flex-none rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-700"
+              >
+                <option value="">Tipo: Todos</option>
+                <option value="CREACION">Creación de Cuenta</option>
+                <option value="LIBERACION">Liberación de Licencia (5A)</option>
+                <option value="TRASLADO">Traslado de Establecimiento</option>
+              </select>
               <select
                 value={filtroEstado}
                 onChange={(e) => setFiltroEstado(e.target.value)}
@@ -1075,6 +1394,8 @@ export default function SolicitudesSalud() {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {solicitudesFiltradas.map((s) => {
+                    const tipoSol = String(s.tipo_solicitud || 'CREACION').toUpperCase();
+                    const tipoBadge = getTipoBadge(tipoSol);
                     const badge = getEstadoBadge(s.estado);
                     const BadgeIcon = badge.icon;
                     const licMap = s.resumen_aprobadas || {};
@@ -1083,8 +1404,13 @@ export default function SolicitudesSalud() {
                     return (
                       <tr key={s.id} className="hover:bg-slate-50/80 transition">
                         <td className="py-3 px-4">
-                          <div className="font-mono font-extrabold text-[#016098]">{s.codigo_solicitud}</div>
-                          <div className="text-[11px] text-slate-500">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono font-extrabold text-[#016098]">{s.codigo_solicitud}</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold border ${tipoBadge.cls}`}>
+                              {tipoBadge.label}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
                             {new Date(s.created_at).toLocaleString('es-CL')}
                           </div>
                         </td>
@@ -1099,7 +1425,15 @@ export default function SolicitudesSalud() {
                           </span>
                         </td>
                         <td className="py-3 px-4">
-                          {hasAnyAssignedLic ? (
+                          {tipoSol === 'LIBERACION' ? (
+                            <span className="text-[11px] font-semibold text-amber-800">
+                              Desactivar + Liberar (5A)
+                            </span>
+                          ) : tipoSol === 'TRASLADO' ? (
+                            <span className="text-[11px] font-semibold text-violet-800">
+                              Conserva cuenta y licencia
+                            </span>
+                          ) : hasAnyAssignedLic ? (
                             <div className="flex flex-wrap gap-1">
                               {licMap.O365_E3 > 0 && (
                                 <span className="px-2 py-0.5 rounded bg-blue-100 text-[#016098] font-bold text-[10px]">
@@ -1138,7 +1472,9 @@ export default function SolicitudesSalud() {
                               {s.estado === 'PENDIENTE_APROBACION' && permisos.puede_aprobar
                                 ? 'Revisar / Aprobar'
                                 : s.estado === 'APROBADA_SALUD' && permisos.puede_exportar_ti
-                                ? 'Descargar CSV TI'
+                                ? tipoSol === 'CREACION'
+                                  ? 'Descargar CSV TI'
+                                  : 'Ejecutar Script TI'
                                 : 'Ver Detalle'}
                             </span>
                           </button>
@@ -1154,10 +1490,75 @@ export default function SolicitudesSalud() {
       )}
 
       {/* =====================================================================
-          PESTAÑA 2: NUEVA SOLICITUD (INDIVIDUAL O CARGA MASIVA EXCEL 30+)
+          PESTAÑA 2: NUEVA SOLICITUD (CREACIÓN / LIBERACIÓN 5 AÑOS / TRASLADO)
       ===================================================================== */}
       {activeTab === 'NUEVA' && permisos.puede_crear && (
-        <form onSubmit={handleEnviarSolicitud} className="space-y-5">
+        <div className="space-y-5">
+          {/* Selector de Tipo de Solicitud */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <button
+              type="button"
+              onClick={() => setTipoNuevaSol('CREACION')}
+              className={`p-4 rounded-2xl border-2 text-left transition cursor-pointer ${
+                tipoNuevaSol === 'CREACION'
+                  ? 'bg-teal-50 border-[#39BABD] shadow-sm'
+                  : 'bg-white border-slate-200 hover:border-teal-300'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-sm font-extrabold text-[#016098]">
+                <UserPlus className="w-4 h-4 text-[#39BABD]" />
+                <span>1. Creación de Cuentas</span>
+              </div>
+              <p className="text-[11px] text-slate-600 mt-1">
+                Solicitar nuevos correos <code>@cmds-salud.cl</code> (ingreso manual o carga masiva Excel).
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTipoNuevaSol('LIBERACION');
+                setSearchFuncQ('');
+              }}
+              className={`p-4 rounded-2xl border-2 text-left transition cursor-pointer ${
+                tipoNuevaSol === 'LIBERACION'
+                  ? 'bg-amber-50 border-amber-500 shadow-sm'
+                  : 'bg-white border-slate-200 hover:border-amber-300'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-sm font-extrabold text-amber-900">
+                <UserMinus className="w-4 h-4 text-amber-600" />
+                <span>2. Liberación de Licencia (5 Años)</span>
+              </div>
+              <p className="text-[11px] text-slate-600 mt-1">
+                Desactivar cuenta y liberar licencia manteniendo respaldo sin eliminar por 5 años.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTipoNuevaSol('TRASLADO');
+                setSearchFuncQ('');
+              }}
+              className={`p-4 rounded-2xl border-2 text-left transition cursor-pointer ${
+                tipoNuevaSol === 'TRASLADO'
+                  ? 'bg-violet-50 border-violet-500 shadow-sm'
+                  : 'bg-white border-slate-200 hover:border-violet-300'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-sm font-extrabold text-violet-900">
+                <ArrowRightLeft className="w-4 h-4 text-violet-600" />
+                <span>3. Traslado de Establecimiento</span>
+              </div>
+              <p className="text-[11px] text-slate-600 mt-1">
+                Cambiar funcionarios entre CESFAM/unidades manteniendo su correo y licencia activa.
+              </p>
+            </button>
+          </div>
+
+          {tipoNuevaSol === 'CREACION' && (
+          <form onSubmit={handleEnviarSolicitud} className="space-y-5">
           {/* Bloque A: Datos del Establecimiento + Carga Masiva Excel */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3">
@@ -1376,25 +1777,587 @@ export default function SolicitudesSalud() {
             </div>
           </div>
         </form>
+          )}
+
+          {/* FORMULARIO B: LIBERACIÓN DE LICENCIA (RETENCIÓN 5 AÑOS) */}
+          {tipoNuevaSol === 'LIBERACION' && (
+            <form onSubmit={handleEnviarLiberacion} className="space-y-5">
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
+                <Archive className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <strong>Política de Retención de 5 Años:</strong> Al aprobar y ejecutar una liberación, la cuenta{' '}
+                  <strong>NO se elimina de Microsoft 365</strong>. TI bloquea el inicio de sesión, convierte el buzón a compartido (resguardo 5 años sin costo de licencia) y libera la licencia para otro funcionario. Todo queda registrado en el{' '}
+                  <strong>Repositorio Liberadas 5A</strong>.
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3">
+                  <h2 className="text-sm font-extrabold text-amber-900">1. Establecimiento y Observación</h2>
+                  {user?.rol_acceso === 'SOLICITANTE_SALUD' ? (
+                    <div className="w-full rounded-xl border border-amber-300 bg-amber-50/70 px-3.5 py-2.5 text-xs font-extrabold text-amber-950 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2">
+                        <Building2 className="w-4 h-4 text-amber-700 shrink-0" />
+                        {establecimientoAsignado
+                          ? `[${establecimientoAsignado.codigo_unidad}] ${establecimientoAsignado.nombre}`
+                          : 'Establecimiento asignado a tu cuenta'}
+                      </span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900">Fijo</span>
+                    </div>
+                  ) : (
+                    <select
+                      required
+                      value={estSeleccionado}
+                      onChange={(e) => setEstSeleccionado(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-800"
+                    >
+                      <option value="">-- Seleccione CESFAM / Unidad de Salud --</option>
+                      {establecimientosSalud.map((est) => (
+                        <option key={est.id} value={est.id}>
+                          [{est.codigo_unidad}] {est.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    type="text"
+                    value={obsSolicitante}
+                    onChange={(e) => setObsSolicitante(e.target.value)}
+                    placeholder="Observación general de la solicitud de liberación (opcional)"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </div>
+
+                <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3">
+                  <h2 className="text-sm font-extrabold text-amber-900 flex items-center gap-1.5">
+                    <Search className="w-4 h-4 text-amber-600" />
+                    <span>2. Buscar Funcionarios Activos para Liberar</span>
+                  </h2>
+                  <input
+                    type="text"
+                    value={searchFuncQ}
+                    onChange={(e) => setSearchFuncQ(e.target.value)}
+                    placeholder="Escribe nombre, correo @cmds-salud.cl o cargo..."
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                    {searchFuncLoading ? (
+                      <div className="p-4 text-center text-xs text-slate-500">Buscando funcionarios...</div>
+                    ) : searchFuncResults.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-500">
+                        Sin coincidencias de cuentas activas.
+                      </div>
+                    ) : (
+                      searchFuncResults.map((f) => {
+                        const yaAgregado = itemsLiberacion.some((x) => x.usuario_m365_id === f.id);
+                        return (
+                          <div key={f.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-amber-50/50">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-800 truncate">{f.nombre_completo}</div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                <span className="font-mono text-[#016098]">{f.email}</span> · {f.licencia_actual} · {f.establecimiento_nombre}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={yaAgregado}
+                              onClick={() => agregarALiberacion(f)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer ${
+                                yaAgregado
+                                  ? 'bg-emerald-100 text-emerald-800 cursor-default'
+                                  : 'bg-amber-600 hover:bg-amber-700 text-white'
+                              }`}
+                            >
+                              {yaAgregado ? 'Agregado ✓' : '+ Agregar'}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Carrito de cuentas a liberar */}
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                <div className="px-5 py-3.5 bg-amber-50 border-b border-amber-200 text-xs font-extrabold text-amber-950">
+                  3. Funcionarios Seleccionados para Liberación de Licencia ({itemsLiberacion.length})
+                </div>
+                {itemsLiberacion.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    Busca y presiona <strong>+ Agregar</strong> en los funcionarios cuya cuenta deseas desactivar y liberar licencia.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2.5 px-3">#</th>
+                          <th className="py-2.5 px-3">Funcionario / Correo</th>
+                          <th className="py-2.5 px-3">Licencia Actual</th>
+                          <th className="py-2.5 px-3">Motivo de Liberación</th>
+                          <th className="py-2.5 px-3 text-center">Buzón Compartido (5A)</th>
+                          <th className="py-2.5 px-3 text-center">Quitar</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {itemsLiberacion.map((it, idx) => (
+                          <tr key={it.usuario_m365_id}>
+                            <td className="py-2 px-3 font-mono text-slate-400">{idx + 1}</td>
+                            <td className="py-2 px-3">
+                              <div className="font-bold text-slate-800">{it.nombre_completo}</div>
+                              <div className="text-[11px] font-mono text-[#016098]">{it.email}</div>
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-slate-700">{it.licencia_actual}</td>
+                            <td className="py-2 px-3">
+                              <select
+                                value={MOTIVOS_LIBERACION.includes(it.motivo_solicitud) ? it.motivo_solicitud : 'Otro motivo'}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setItemsLiberacion((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, motivo_solicitud: val } : row))
+                                  );
+                                }}
+                                className="rounded-lg border border-slate-300 px-2 py-1 text-xs w-56"
+                              >
+                                {MOTIVOS_LIBERACION.map((m) => (
+                                  <option key={m} value={m}>
+                                    {m}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-2 px-3 text-center">
+                              <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-900 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={it.convertir_buzon_compartido}
+                                  onChange={(e) =>
+                                    setItemsLiberacion((prev) =>
+                                      prev.map((row, i) =>
+                                        i === idx ? { ...row, convertir_buzon_compartido: e.target.checked } : row
+                                      )
+                                    )
+                                  }
+                                />
+                                <span>Sí (Recomendado)</span>
+                              </label>
+                            </td>
+                            <td className="py-2 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setItemsLiberacion((prev) => prev.filter((_, i) => i !== idx))}
+                                className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    Flujo: Establecimiento solicita → Dirección de Salud aprueba → TI libera licencia en M365 y registra en Repositorio 5 Años.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={submitting || !dbConnected || itemsLiberacion.length === 0}
+                    className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center gap-2 shadow cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>{submitting ? 'Enviando...' : `Enviar Solicitud de Liberación (${itemsLiberacion.length})`}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {/* FORMULARIO C: TRASLADO DE ESTABLECIMIENTO */}
+          {tipoNuevaSol === 'TRASLADO' && (
+            <form onSubmit={handleEnviarTraslado} className="space-y-5">
+              <div className="p-4 rounded-2xl bg-violet-50 border border-violet-200 text-xs text-violet-950 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <ArrowRightLeft className="w-4 h-4 text-violet-700 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Traslado con continuidad de cuenta y licencia:</strong> El funcionario mantiene su mismo correo{' '}
+                    <code>@cmds-salud.cl</code> y su licencia activa; solo se actualiza su establecimiento/departamento en el sistema y en Microsoft 365.
+                  </div>
+                </div>
+                {user?.rol_acceso === 'ADMIN_SISTEMA' && (
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-violet-300 font-extrabold text-violet-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ejecucionDirectaTraslado}
+                      onChange={(e) => setEjecucionDirectaTraslado(e.target.checked)}
+                    />
+                    <span>Ejecutar Traslado Directo (Admin TI, sin espera de aprobación)</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3">
+                  <h2 className="text-sm font-extrabold text-violet-900">1. Modalidad de Traslado</h2>
+                  <div className="flex flex-wrap gap-2">
+                    {user?.rol_acceso === 'SOLICITANTE_SALUD' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModoTraslado('SALIDA');
+                            setSearchFuncQ('');
+                          }}
+                          className={`px-3 py-2 rounded-xl text-xs font-extrabold border cursor-pointer ${
+                            modoTraslado === 'SALIDA'
+                              ? 'bg-violet-700 text-white border-violet-700'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-violet-50'
+                          }`}
+                        >
+                          Salida (desde mi CESFAM hacia otro)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModoTraslado('RECEPCION');
+                            setSearchFuncQ('');
+                          }}
+                          className={`px-3 py-2 rounded-xl text-xs font-extrabold border cursor-pointer ${
+                            modoTraslado === 'RECEPCION'
+                              ? 'bg-violet-700 text-white border-violet-700'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-violet-50'
+                          }`}
+                        >
+                          Recepción (traer desde otro CESFAM al mío)
+                        </button>
+                      </>
+                    ) : (
+                      <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 w-full">
+                        Como administrador / Dirección de Salud puedes buscar funcionarios de <strong>cualquier establecimiento de Salud</strong> y asignar su nuevo CESFAM de destino.
+                      </div>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={obsSolicitante}
+                    onChange={(e) => setObsSolicitante(e.target.value)}
+                    placeholder="Observación general del traslado (opcional, ej: Resolución N°...)"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </div>
+
+                <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3">
+                  <h2 className="text-sm font-extrabold text-violet-900 flex items-center gap-1.5">
+                    <Search className="w-4 h-4 text-violet-600" />
+                    <span>2. Buscar Funcionarios Activos para Trasladar</span>
+                  </h2>
+                  <input
+                    type="text"
+                    value={searchFuncQ}
+                    onChange={(e) => setSearchFuncQ(e.target.value)}
+                    placeholder="Buscar por nombre, correo, cargo o CESFAM actual..."
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  />
+                  <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                    {searchFuncLoading ? (
+                      <div className="p-4 text-center text-xs text-slate-500">Buscando funcionarios...</div>
+                    ) : searchFuncResults.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-500">Sin coincidencias.</div>
+                    ) : (
+                      searchFuncResults.map((f) => {
+                        const yaAgregado = itemsTraslado.some((x) => x.usuario_m365_id === f.id);
+                        return (
+                          <div key={f.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-violet-50/50">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-800 truncate">{f.nombre_completo}</div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                <span className="font-mono text-[#016098]">{f.email}</span> · Actual: <strong>{f.establecimiento_nombre}</strong> · {f.licencia_actual}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={yaAgregado}
+                              onClick={() => agregarATraslado(f)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer ${
+                                yaAgregado
+                                  ? 'bg-emerald-100 text-emerald-800 cursor-default'
+                                  : 'bg-violet-700 hover:bg-violet-800 text-white'
+                              }`}
+                            >
+                              {yaAgregado ? 'Agregado ✓' : '+ Agregar'}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Carrito de traslados */}
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                <div className="px-5 py-3.5 bg-violet-50 border-b border-violet-200 text-xs font-extrabold text-violet-950">
+                  3. Funcionarios a Trasladar ({itemsTraslado.length})
+                </div>
+                {itemsTraslado.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    Busca y presiona <strong>+ Agregar</strong> en los funcionarios que cambian de establecimiento.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2.5 px-3">#</th>
+                          <th className="py-2.5 px-3">Funcionario / Correo</th>
+                          <th className="py-2.5 px-3">Establecimiento Origen</th>
+                          <th className="py-2.5 px-3">Establecimiento Destino *</th>
+                          <th className="py-2.5 px-3">Licencia Conservada</th>
+                          <th className="py-2.5 px-3">Motivo</th>
+                          <th className="py-2.5 px-3 text-center">Quitar</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {itemsTraslado.map((it, idx) => (
+                          <tr key={it.usuario_m365_id}>
+                            <td className="py-2 px-3 font-mono text-slate-400">{idx + 1}</td>
+                            <td className="py-2 px-3">
+                              <div className="font-bold text-slate-800">{it.nombre_completo}</div>
+                              <div className="text-[11px] font-mono text-[#016098]">{it.email}</div>
+                            </td>
+                            <td className="py-2 px-3 text-slate-600 font-semibold">{it.establecimiento_origen_nombre}</td>
+                            <td className="py-2 px-3">
+                              {user?.rol_acceso === 'SOLICITANTE_SALUD' && modoTraslado === 'RECEPCION' && establecimientoAsignado ? (
+                                <span className="px-2.5 py-1 rounded-lg bg-violet-100 text-violet-900 font-extrabold text-[11px]">
+                                  {establecimientoAsignado.nombre} (Mi CESFAM)
+                                </span>
+                              ) : (
+                                <select
+                                  required
+                                  value={it.establecimiento_destino_id}
+                                  onChange={(e) =>
+                                    setItemsTraslado((prev) =>
+                                      prev.map((row, i) =>
+                                        i === idx ? { ...row, establecimiento_destino_id: e.target.value } : row
+                                      )
+                                    )
+                                  }
+                                  className="rounded-lg border border-violet-300 px-2 py-1 text-xs font-bold text-slate-800 w-56"
+                                >
+                                  <option value="">-- Elegir CESFAM Destino --</option>
+                                  {establecimientosSalud
+                                    .filter((e) => Number(e.id) !== Number(it.establecimiento_origen_id))
+                                    .map((est) => (
+                                      <option key={est.id} value={est.id}>
+                                        [{est.codigo_unidad}] {est.nombre}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-emerald-800">{it.licencia_actual}</td>
+                            <td className="py-2 px-3">
+                              <input
+                                type="text"
+                                value={it.motivo_solicitud}
+                                onChange={(e) =>
+                                  setItemsTraslado((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, motivo_solicitud: e.target.value } : row))
+                                  )
+                                }
+                                className="rounded-lg border border-slate-300 px-2 py-1 text-xs w-44"
+                              />
+                            </td>
+                            <td className="py-2 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setItemsTraslado((prev) => prev.filter((_, i) => i !== idx))}
+                                className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    {ejecucionDirectaTraslado
+                      ? 'Se actualizará el establecimiento de inmediato en PostgreSQL y quedará disponible el script .ps1 para M365.'
+                      : 'Flujo: Solicitud → Dirección de Salud aprueba → TI ejecuta actualización en M365 y sistema.'}
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={submitting || !dbConnected || itemsTraslado.length === 0}
+                    className="px-5 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-extrabold inline-flex items-center gap-2 shadow cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>
+                      {submitting
+                        ? 'Procesando...'
+                        : ejecucionDirectaTraslado
+                        ? `Ejecutar Traslado Directo (${itemsTraslado.length})`
+                        : `Enviar Solicitud de Traslado (${itemsTraslado.length})`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+        </div>
       )}
 
       {/* =====================================================================
-          MODAL DETALLE / APROBACIÓN DIRECCIÓN SALUD / EXPORTACIÓN CSV TI
+          PESTAÑA 3: REPOSITORIO DE CUENTAS LIBERADAS (RETENCIÓN 5 AÑOS)
       ===================================================================== */}
-      {selectedSol && (
+      {activeTab === 'REPOSITORIO' &&
+        (() => {
+          const repoFiltrado = repoLiberadas.filter((r) => {
+            if (!repoSearch.trim()) return true;
+            const q = repoSearch.trim().toLowerCase();
+            return (
+              String(r.codigo_solicitud || '').toLowerCase().includes(q) ||
+              String(r.establecimiento_nombre || '').toLowerCase().includes(q) ||
+              String(r.nombre_completo || '').toLowerCase().includes(q) ||
+              String(r.email || '').toLowerCase().includes(q) ||
+              String(r.motivo_liberacion || '').toLowerCase().includes(q)
+            );
+          });
+
+          return (
+            <div className="bg-white rounded-2xl shadow-sm border border-amber-200 overflow-hidden">
+              <div className="p-4 bg-amber-50 border-b border-amber-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-extrabold text-amber-950 flex items-center gap-1.5">
+                    <Archive className="w-4 h-4 text-amber-700" />
+                    <span>Repositorio de Cuentas Liberadas — Retención Obligatoria 5 Años</span>
+                  </h2>
+                  <p className="text-[11px] text-amber-800 mt-0.5">
+                    Trazabilidad histórica de cuentas desactivadas cuya licencia fue liberada. Estas cuentas permanecen en Microsoft 365 sin eliminar durante 5 años.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={repoSearch}
+                    onChange={(e) => setRepoSearch(e.target.value)}
+                    placeholder="Buscar funcionario, correo, CESFAM o código..."
+                    className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs w-64"
+                  />
+                  <button
+                    type="button"
+                    onClick={exportarRepositorioExcel}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Excel</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => imprimirRepositorioPdf(repoFiltrado)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>PDF</span>
+                  </button>
+                </div>
+              </div>
+
+              {repoLoading ? (
+                <div className="p-10 text-center text-xs text-slate-500">Cargando repositorio...</div>
+              ) : repoFiltrado.length === 0 ? (
+                <div className="p-12 text-center text-xs text-slate-500">
+                  Aún no hay cuentas registradas en el repositorio de liberaciones.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="py-2.5 px-3">Solicitud</th>
+                        <th className="py-2.5 px-3">Establecimiento</th>
+                        <th className="py-2.5 px-3">Funcionario / Correo</th>
+                        <th className="py-2.5 px-3">Licencia Liberada</th>
+                        <th className="py-2.5 px-3">Motivo</th>
+                        <th className="py-2.5 px-3 text-center">Buzón 5A</th>
+                        <th className="py-2.5 px-3">Liberación</th>
+                        <th className="py-2.5 px-3">Retención Hasta</th>
+                        <th className="py-2.5 px-3">Aprobó / Ejecutó TI</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {repoFiltrado.map((r) => (
+                        <tr key={r.id} className="hover:bg-amber-50/40">
+                          <td className="py-2.5 px-3 font-mono font-bold text-amber-900">{r.codigo_solicitud}</td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-800">{r.establecimiento_nombre}</td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-slate-800">{r.nombre_completo}</div>
+                            <div className="text-[11px] font-mono text-[#016098]">{r.email}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-700">{r.licencia_liberada || '-'}</td>
+                          <td className="py-2.5 px-3 text-slate-600">{r.motivo_liberacion || '-'}</td>
+                          <td className="py-2.5 px-3 text-center">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                r.convertido_buzon_compartido
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {r.convertido_buzon_compartido ? 'Compartido' : 'Solo Bloq.'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-600">
+                            {r.fecha_liberacion ? new Date(r.fecha_liberacion).toLocaleDateString('es-CL') : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 font-extrabold text-amber-900">
+                            {r.fecha_retencion_hasta ? new Date(r.fecha_retencion_hasta).toLocaleDateString('es-CL') : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-[11px] text-slate-600">
+                            <div>Apr: {r.aprobador_nombre || '-'}</div>
+                            <div>TI: {r.ejecutor_ti_nombre || '-'}</div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+      {/* =====================================================================
+          MODAL DETALLE / APROBACIÓN DIRECCIÓN SALUD / EJECUCIÓN TI
+      ===================================================================== */}
+      {selectedSol &&
+        (() => {
+          const tipoSol = String(selectedSol.tipo_solicitud || 'CREACION').toUpperCase();
+          const tipoBadge = getTipoBadge(tipoSol);
+          return (
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
-            <div className="px-6 py-4 bg-[#016098] text-white flex items-center justify-between">
+            <div className={`px-6 py-4 ${tipoBadge.headerBg} text-white flex items-center justify-between`}>
               <div>
-                <div className="text-[11px] font-mono text-blue-200">{selectedSol.codigo_solicitud}</div>
-                <h3 className="text-base font-extrabold">
-                  {selectedSol.establecimiento_nombre} — {selectedSol.total_items} cuenta(s) solicitada(s)
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono text-white/80">{selectedSol.codigo_solicitud}</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white/20 text-white">
+                    {tipoBadge.label}
+                  </span>
+                </div>
+                <h3 className="text-base font-extrabold mt-0.5">
+                  {selectedSol.establecimiento_nombre} — {selectedSol.total_items} funcionario(s)
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedSol(null)}
-                className="text-blue-100 hover:text-white cursor-pointer"
+                className="text-white/80 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1443,9 +2406,86 @@ export default function SolicitudesSalud() {
                 </div>
               </div>
 
+              {/* PANEL TI PARA LIBERACIÓN O TRASLADO: SCRIPT POWERSHELL (.ps1) + MARCAR COMPLETADA */}
+              {(selectedSol.estado === 'APROBADA_SALUD' || selectedSol.estado === 'COMPLETADA') &&
+                permisos.puede_exportar_ti &&
+                tipoSol !== 'CREACION' && (
+                  <div
+                    className={`p-4 rounded-2xl border-2 space-y-3 ${
+                      tipoSol === 'LIBERACION'
+                        ? 'bg-amber-50 border-amber-300'
+                        : 'bg-violet-50 border-violet-300'
+                    }`}
+                  >
+                    <div
+                      className={`flex items-center gap-2 font-extrabold text-sm ${
+                        tipoSol === 'LIBERACION' ? 'text-amber-950' : 'text-violet-950'
+                      }`}
+                    >
+                      <Terminal className="w-4 h-4" />
+                      <span>
+                        {tipoSol === 'LIBERACION'
+                          ? 'Panel TI — Liberación de Licencias en Microsoft 365 (Retención 5 Años)'
+                          : 'Panel TI — Actualización de Establecimiento en Microsoft 365'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-700">
+                      {tipoSol === 'LIBERACION'
+                        ? '1. Descarga y ejecuta el script PowerShell oficial en tu estación TI (Fase 1 convierte a Buzón Compartido en Exchange Online sin eliminar la cuenta; Fase 2 bloquea el inicio de sesión y remueve la licencia en Microsoft Graph). 2. Luego presiona "Marcar Liberación Completada" para registrar el respaldo de 5 años en el Repositorio y notificar al Director.'
+                        : '1. Descarga y ejecuta el script PowerShell para actualizar Department y OfficeLocation en Microsoft Entra ID (la cuenta conserva su correo y licencia). 2. Luego presiona "Marcar Traslado Completado" para actualizar el establecimiento en el sistema y notificar por correo.'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => descargarScriptPs1(selectedSol)}
+                        className={`px-4 py-2 rounded-xl text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer ${
+                          tipoSol === 'LIBERACION'
+                            ? 'bg-amber-700 hover:bg-amber-800'
+                            : 'bg-violet-700 hover:bg-violet-800'
+                        }`}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          {tipoSol === 'LIBERACION'
+                            ? 'Descargar Script PowerShell de Liberación (.ps1)'
+                            : 'Descargar Script PowerShell de Traslado (.ps1)'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {selectedSol.estado === 'APROBADA_SALUD' && (
+                      <div className="pt-3 border-t border-slate-200/80 flex flex-col sm:flex-row gap-2 items-center">
+                        <input
+                          type="text"
+                          value={obsTi}
+                          onChange={(e) => setObsTi(e.target.value)}
+                          placeholder="Observación de ejecución TI (opcional)"
+                          className="flex-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={processingAction}
+                          onClick={handleCompletarTi}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>
+                            {processingAction
+                              ? 'Procesando...'
+                              : tipoSol === 'LIBERACION'
+                              ? 'Marcar Liberación Completada (Repositorio 5A + Correo)'
+                              : 'Marcar Traslado Completado (Actualizar BD + Correo)'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {/* PANEL TI: ASIGNACIÓN DE LICENCIAS + DESCARGA CSV OFICIAL MICROSOFT 365 */}
               {(selectedSol.estado === 'APROBADA_SALUD' || selectedSol.estado === 'COMPLETADA') &&
                 permisos.puede_exportar_ti &&
+                tipoSol === 'CREACION' &&
                 (() => {
                   const aprobItems = (selectedSol.items || []).filter(
                     (it: any) => it.estado_item === 'APROBADO' || it.estado_item === 'CREADO_M365'
@@ -1713,6 +2753,102 @@ export default function SolicitudesSalud() {
 
               {/* Tabla de Funcionarios */}
               <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                {tipoSol !== 'CREACION' ? (
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="py-2.5 px-3">#</th>
+                        <th className="py-2.5 px-3">Funcionario</th>
+                        <th className="py-2.5 px-3">Correo (@cmds-salud.cl)</th>
+                        {tipoSol === 'TRASLADO' ? (
+                          <th className="py-2.5 px-3">Origen → Destino</th>
+                        ) : (
+                          <th className="py-2.5 px-3">Licencia a Liberar</th>
+                        )}
+                        <th className="py-2.5 px-3">Motivo</th>
+                        {tipoSol === 'LIBERACION' && <th className="py-2.5 px-3 text-center">Buzón 5A</th>}
+                        <th className="py-2.5 px-3 text-center">Estado Ítem</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(selectedSol.items || []).map((it: any, idx: number) => {
+                        const canEditReview = selectedSol.estado === 'PENDIENTE_APROBACION' && permisos.puede_aprobar;
+                        const rv = revItems[it.id];
+                        return (
+                          <tr key={it.id} className="hover:bg-slate-50/50">
+                            <td className="py-2.5 px-3 font-mono text-slate-400">{idx + 1}</td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-slate-800">{it.nombre_completo}</div>
+                              <div className="text-[11px] text-slate-500">{it.cargo || '-'}</div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[#016098] font-semibold">{it.correo_sugerido}</td>
+                            {tipoSol === 'TRASLADO' ? (
+                              <td className="py-2.5 px-3">
+                                <span className="text-slate-600">{it.establecimiento_origen_nombre || '-'}</span>
+                                <span className="mx-1.5 font-extrabold text-violet-700">→</span>
+                                <span className="font-extrabold text-violet-900">{it.establecimiento_destino_nombre || '-'}</span>
+                                <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                                  Licencia conservada: {it.licencia_actual || 'Sin licencia'}
+                                </div>
+                              </td>
+                            ) : (
+                              <td className="py-2.5 px-3 font-semibold text-amber-900">{it.licencia_actual || 'Sin licencia'}</td>
+                            )}
+                            <td className="py-2.5 px-3 text-slate-700">{it.motivo_solicitud || it.observacion || '-'}</td>
+                            {tipoSol === 'LIBERACION' && (
+                              <td className="py-2.5 px-3 text-center">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                    it.convertir_buzon_compartido !== false
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  {it.convertir_buzon_compartido !== false ? 'Sí (Compartido)' : 'No'}
+                                </span>
+                              </td>
+                            )}
+                            <td className="py-2.5 px-3 text-center">
+                              {canEditReview ? (
+                                <select
+                                  value={rv?.estado_item || 'APROBADO'}
+                                  onChange={(e) =>
+                                    setRevItems((prev) => ({
+                                      ...prev,
+                                      [it.id]: { ...prev[it.id], estado_item: e.target.value }
+                                    }))
+                                  }
+                                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold border ${
+                                    rv?.estado_item === 'RECHAZADO'
+                                      ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                      : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                  }`}
+                                >
+                                  <option value="APROBADO">APROBADO</option>
+                                  <option value="RECHAZADO">RECHAZADO</option>
+                                </select>
+                              ) : (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                    it.estado_item === 'LIBERADO_M365' ||
+                                    it.estado_item === 'TRASLADADO_M365' ||
+                                    it.estado_item === 'APROBADO'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : it.estado_item === 'RECHAZADO'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {it.estado_item}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                ) : (
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
                     <tr>
@@ -1827,6 +2963,7 @@ export default function SolicitudesSalud() {
                     })}
                   </tbody>
                 </table>
+                )}
               </div>
 
               {/* ACCIONES DE APROBACIÓN DIRECCIÓN DE SALUD */}
@@ -1868,7 +3005,8 @@ export default function SolicitudesSalud() {
             </div>
           </div>
         </div>
-      )}
+          );
+        })()}
 
       {/* =====================================================================
           MODAL NÓMINA DE FUNCIONARIOS DEL ESTABLECIMIENTO (EXPORTAR EXCEL/PDF + EDITAR CARGO)

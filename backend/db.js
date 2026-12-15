@@ -632,6 +632,7 @@ async function initDatabase() {
         CREATE TABLE IF NOT EXISTS solicitudes_cuentas_salud (
           id SERIAL PRIMARY KEY,
           codigo_solicitud VARCHAR(50) UNIQUE NOT NULL,
+          tipo_solicitud VARCHAR(30) NOT NULL DEFAULT 'CREACION',
           establecimiento_id INTEGER REFERENCES establecimientos(id),
           establecimiento_nombre VARCHAR(250) NOT NULL DEFAULT '',
           solicitante_id INTEGER REFERENCES usuarios_sistema(id),
@@ -651,6 +652,7 @@ async function initDatabase() {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        ALTER TABLE solicitudes_cuentas_salud ADD COLUMN IF NOT EXISTS tipo_solicitud VARCHAR(30) NOT NULL DEFAULT 'CREACION';
 
         CREATE TABLE IF NOT EXISTS solicitudes_cuentas_items (
           id SERIAL PRIMARY KEY,
@@ -669,8 +671,49 @@ async function initDatabase() {
           licencia_aprobada VARCHAR(40) DEFAULT '',
           estado_item VARCHAR(40) NOT NULL DEFAULT 'PENDIENTE',
           observacion TEXT DEFAULT '',
+          usuario_m365_id INTEGER,
+          m365_object_id VARCHAR(100) DEFAULT '',
+          licencia_actual VARCHAR(150) DEFAULT '',
+          establecimiento_origen_id INTEGER,
+          establecimiento_origen_nombre VARCHAR(250) DEFAULT '',
+          establecimiento_destino_id INTEGER,
+          establecimiento_destino_nombre VARCHAR(250) DEFAULT '',
+          motivo_solicitud TEXT DEFAULT '',
+          convertir_buzon_compartido BOOLEAN DEFAULT TRUE,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS usuario_m365_id INTEGER;
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS m365_object_id VARCHAR(100) DEFAULT '';
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS licencia_actual VARCHAR(150) DEFAULT '';
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS establecimiento_origen_id INTEGER;
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS establecimiento_origen_nombre VARCHAR(250) DEFAULT '';
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS establecimiento_destino_id INTEGER;
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS establecimiento_destino_nombre VARCHAR(250) DEFAULT '';
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS motivo_solicitud TEXT DEFAULT '';
+        ALTER TABLE solicitudes_cuentas_items ADD COLUMN IF NOT EXISTS convertir_buzon_compartido BOOLEAN DEFAULT TRUE;
+
+        CREATE TABLE IF NOT EXISTS repositorio_cuentas_liberadas (
+          id SERIAL PRIMARY KEY,
+          solicitud_id INTEGER REFERENCES solicitudes_cuentas_salud(id) ON DELETE SET NULL,
+          codigo_solicitud VARCHAR(50) DEFAULT '',
+          usuario_m365_id INTEGER,
+          m365_object_id VARCHAR(100) DEFAULT '',
+          nombre_completo VARCHAR(300) NOT NULL,
+          email VARCHAR(220) NOT NULL,
+          cargo VARCHAR(180) DEFAULT '',
+          establecimiento_id INTEGER REFERENCES establecimientos(id),
+          establecimiento_nombre VARCHAR(250) DEFAULT '',
+          licencia_liberada VARCHAR(200) DEFAULT '',
+          motivo_liberacion TEXT DEFAULT '',
+          convertido_buzon_compartido BOOLEAN DEFAULT TRUE,
+          solicitante_nombre VARCHAR(250) DEFAULT '',
+          aprobador_nombre VARCHAR(250) DEFAULT '',
+          ejecutor_ti_nombre VARCHAR(250) DEFAULT '',
+          fecha_liberacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          fecha_retencion_hasta TIMESTAMP,
+          observacion_ti TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
         CREATE TABLE IF NOT EXISTS config_notificaciones_salud (

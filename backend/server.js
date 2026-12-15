@@ -3348,6 +3348,606 @@ app.put('/api/solicitudes-salud/establecimiento-usuarios/:userId/cargo', require
   }
 });
 
+// Buscador de funcionarios Salud para Liberación de Licencias y Traslados entre Establecimientos
+app.get('/api/solicitudes-salud/buscar-funcionarios', requireAuth, async (req, res) => {
+  try {
+    const state = await getFullState();
+    const domSalud = (state.dominios || []).find(d => String(d.dominio || '').toLowerCase() === 'cmds-salud.cl');
+    const estById = new Map((state.establecimientos || []).map(e => [Number(e.id), e]));
+    const cupoById = new Map((state.cupos_licencia || []).map(c => [c.id, c]));
+    const tipoById = new Map((state.tipos_licencia || []).map(t => [t.id, t]));
+    const activeAsigsByUser = new Map();
+    for (const a of state.asignaciones_licencia || []) {
+      if (a.estado !== 'ACTIVA') continue;
+      if (!activeAsigsByUser.has(a.usuario_id)) activeAsigsByUser.set(a.usuario_id, []);
+      activeAsigsByUser.get(a.usuario_id).push(a);
+    }
+
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const userEstId = Number(dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || 0);
+    const modo = String(req.query.modo || 'PROPIO').toUpperCase(); // PROPIO | OTROS | TODOS
+    const q = String(req.query.q || '').trim().toLowerCase();
+
+    const lista = (state.usuarios_m365 || [])
+      .filter(u => {
+        if (domSalud && Number(u.dominio_id) !== Number(domSalud.id)) return false;
+        if (u.estado_cuenta !== 'ACTIVO' || u.cuenta_bloqueada) return false;
+        if (modo === 'PROPIO' && userEstId) {
+          if (Number(u.establecimiento_id) !== userEstId) return false;
+        } else if (modo === 'OTROS' && userEstId) {
+          if (Number(u.establecimiento_id) === userEstId) return false;
+        }
+        if (q) {
+          const est = estById.get(Number(u.establecimiento_id));
+          const m =
+            String(u.nombre_completo || '').toLowerCase().includes(q) ||
+            String(u.email || '').toLowerCase().includes(q) ||
+            String(u.cargo || '').toLowerCase().includes(q) ||
+            String(est?.nombre || '').toLowerCase().includes(q);
+          if (!m) return false;
+        }
+        return true;
+      })
+      .slice(0, 60)
+      .map(u => {
+        const est = estById.get(Number(u.establecimiento_id));
+        const asigs = activeAsigsByUser.get(u.id) || [];
+        const licNames = asigs
+          .map(a => {
+            const c = cupoById.get(a.cupo_licencia_id);
+            const t = c ? tipoById.get(c.tipo_licencia_id) : null;
+            return t ? t.nombre : '';
+          })
+          .filter(Boolean);
+        return {
+          id: u.id,
+          m365_object_id: u.m365_object_id || '',
+          nombre_completo: u.nombre_completo,
+          email: u.email,
+          cargo: u.cargo || '',
+          establecimiento_id: u.establecimiento_id || null,
+          establecimiento_nombre: est ? est.nombre : 'Sin Establecimiento',
+          licencia_actual: licNames.join(' + ') || 'Sin licencia activa',
+          tiene_licencia: licNames.length > 0
+        };
+      });
+
+    res.json({ funcionarios: lista });
+  } catch (err) {
+    console.error('[BUSCAR FUNCIONARIOS SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error buscando funcionarios de Salud.' });
+  }
+});
+
+// Repositorio de Cuentas Liberadas (Retención Obligatoria 5 Años)
+app.get('/api/solicitudes-salud/repositorio-liberadas', requireAuth, async (req, res) => {
+  try {
+    const state = await getFullState();
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const userEstId = Number(dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || 0);
+    const pool = getPool();
+    let rows = [];
+    if (isPgAvailable() && pool) {
+      const r = await pool.query('SELECT * FROM repositorio_cuentas_liberadas ORDER BY fecha_liberacion DESC, id DESC');
+      rows = r.rows;
+    }
+    if (req.user.rol_acceso === 'SOLICITANTE_SALUD' && userEstId) {
+      rows = rows.filter(r => Number(r.establecimiento_id) === userEstId);
+    }
+    res.json({ total: rows.length, registros: rows });
+  } catch (err) {
+    console.error('[GET REPOSITORIO LIBERADAS ERROR]:', err);
+    res.status(500).json({ error: 'Error cargando el repositorio de cuentas liberadas.' });
+  }
+});
+
+app.get('/api/solicitudes-salud/repositorio-liberadas/export-excel', requireAuth, async (req, res) => {
+  try {
+    const state = await getFullState();
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const userEstId = Number(dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || 0);
+    const pool = getPool();
+    let rows = [];
+    if (isPgAvailable() && pool) {
+      const r = await pool.query('SELECT * FROM repositorio_cuentas_liberadas ORDER BY fecha_liberacion DESC, id DESC');
+      rows = r.rows;
+    }
+    if (req.user.rol_acceso === 'SOLICITANTE_SALUD' && userEstId) {
+      rows = rows.filter(r => Number(r.establecimiento_id) === userEstId);
+    }
+    const data = rows.map(r => ({
+      Codigo_Solicitud: r.codigo_solicitud || '',
+      Establecimiento: r.establecimiento_nombre || '',
+      Nombre_Completo: r.nombre_completo || '',
+      Correo_M365: r.email || '',
+      Cargo: r.cargo || '',
+      Licencia_Liberada: r.licencia_liberada || '',
+      Motivo_Liberacion: r.motivo_liberacion || '',
+      Buzon_Compartido_5_Anos: r.convertido_buzon_compartido ? 'SI' : 'NO',
+      Fecha_Liberacion: r.fecha_liberacion ? new Date(r.fecha_liberacion).toLocaleDateString('es-CL') : '',
+      Retencion_Minima_Hasta: r.fecha_retencion_hasta ? new Date(r.fecha_retencion_hasta).toLocaleDateString('es-CL') : '',
+      Solicitado_Por: r.solicitante_nombre || '',
+      Aprobado_Por: r.aprobador_nombre || '',
+      Ejecutado_Por_TI: r.ejecutor_ti_nombre || '',
+      Observacion_TI: r.observacion_ti || ''
+    }));
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(data);
+    ws['!cols'] = [
+      { wch: 20 }, { wch: 28 }, { wch: 30 }, { wch: 30 }, { wch: 22 }, { wch: 24 },
+      { wch: 28 }, { wch: 22 }, { wch: 16 }, { wch: 20 }, { wch: 24 }, { wch: 24 }, { wch: 24 }, { wch: 32 }
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'REPOSITORIO_LIBERADAS_5A');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    res.setHeader('Content-Disposition', 'attachment; filename="Repositorio_Cuentas_Liberadas_Salud_CMDS.xlsx"');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.send(buf);
+  } catch (err) {
+    console.error('[EXPORT REPOSITORIO LIBERADAS ERROR]:', err);
+    res.status(500).json({ error: 'Error exportando repositorio de cuentas liberadas.' });
+  }
+});
+
+// Crear Solicitud de LIBERACIÓN DE LICENCIA (Desactivación con retención de 5 años)
+app.post('/api/solicitudes-salud/liberacion', requireAuth, requirePostgresForWrite, async (req, res) => {
+  try {
+    if (!canCreateSolicitudSalud(req.user)) {
+      return res.status(403).json({ error: 'No tiene permisos para solicitar liberaciones de licencia.' });
+    }
+    const { establecimiento_id, observacion_solicitante, items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Debe seleccionar al menos un funcionario para liberar su licencia.' });
+    }
+
+    const state = await getFullState();
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const lockedEstId = Number(dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || 0);
+    const estId = req.user.rol_acceso === 'SOLICITANTE_SALUD' ? lockedEstId : Number(establecimiento_id || lockedEstId || 0);
+    const estObj = (state.establecimientos || []).find(e => Number(e.id) === estId && e.sector === 'SALUD');
+    if (!estObj) {
+      return res.status(400).json({ error: 'Establecimiento de Salud inválido.' });
+    }
+
+    const userById = new Map((state.usuarios_m365 || []).map(u => [Number(u.id), u]));
+    const cupoById = new Map((state.cupos_licencia || []).map(c => [c.id, c]));
+    const tipoById = new Map((state.tipos_licencia || []).map(t => [t.id, t]));
+    const activeAsigsByUser = new Map();
+    for (const a of state.asignaciones_licencia || []) {
+      if (a.estado !== 'ACTIVA') continue;
+      if (!activeAsigsByUser.has(a.usuario_id)) activeAsigsByUser.set(a.usuario_id, []);
+      activeAsigsByUser.get(a.usuario_id).push(a);
+    }
+
+    const prepared = [];
+    for (const it of items) {
+      const u = userById.get(Number(it.usuario_m365_id));
+      if (!u) continue;
+      if (req.user.rol_acceso === 'SOLICITANTE_SALUD' && Number(u.establecimiento_id) !== estObj.id) {
+        return res.status(403).json({ error: `El funcionario ${u.nombre_completo} no pertenece a su establecimiento.` });
+      }
+      const asigs = activeAsigsByUser.get(u.id) || [];
+      const licActual = asigs
+        .map(a => {
+          const c = cupoById.get(a.cupo_licencia_id);
+          const t = c ? tipoById.get(c.tipo_licencia_id) : null;
+          return t ? t.nombre : '';
+        })
+        .filter(Boolean)
+        .join(' + ') || 'Sin licencia activa';
+
+      prepared.push({
+        usuario_m365_id: u.id,
+        m365_object_id: u.m365_object_id || '',
+        nombres: u.nombres || u.nombre_completo,
+        apellidos: u.apellidos || '',
+        nombre_completo: u.nombre_completo,
+        cargo: u.cargo || '',
+        correo_sugerido: u.email,
+        licencia_actual: licActual,
+        motivo_solicitud: String(it.motivo_solicitud || 'Término de funciones / Liberación de licencia').trim(),
+        convertir_buzon_compartido: it.convertir_buzon_compartido !== false
+      });
+    }
+
+    if (!prepared.length) {
+      return res.status(400).json({ error: 'No se encontraron funcionarios válidos en la solicitud.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const pool = getPool();
+    const client = await pool.connect();
+    let createdSol = null;
+    try {
+      await client.query('BEGIN');
+      const cntRes = await client.query('SELECT COALESCE(MAX(id), 0)::int + 1 AS next_num FROM solicitudes_cuentas_salud');
+      const codigo = `SOL-LIB-${year}-${String(cntRes.rows[0].next_num).padStart(4, '0')}`;
+      const solIns = await client.query(
+        `INSERT INTO solicitudes_cuentas_salud
+         (codigo_solicitud, tipo_solicitud, establecimiento_id, establecimiento_nombre, solicitante_id, solicitante_username, solicitante_nombre, solicitante_email, estado, observacion_solicitante, created_at, updated_at)
+         VALUES ($1, 'LIBERACION', $2, $3, $4, $5, $6, $7, 'PENDIENTE_APROBACION', $8, $9, $9)
+         RETURNING *`,
+        [codigo, estObj.id, estObj.nombre, req.user.id, req.user.username, req.user.nombre_completo, req.user.email || '', String(observacion_solicitante || '').trim(), nowIso]
+      );
+      createdSol = solIns.rows[0];
+
+      for (const p of prepared) {
+        await client.query(
+          `INSERT INTO solicitudes_cuentas_items
+           (solicitud_id, nombres, apellidos, nombre_completo, cargo, departamento, correo_sugerido, licencia_solicitada, licencia_aprobada, estado_item, observacion, usuario_m365_id, m365_object_id, licencia_actual, establecimiento_origen_id, establecimiento_origen_nombre, motivo_solicitud, convertir_buzon_compartido, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'LIBERACION','','PENDIENTE',$8,$9,$10,$11,$12,$13,$8,$14,$15,$15)`,
+          [
+            createdSol.id, p.nombres, p.apellidos, p.nombre_completo, p.cargo, estObj.nombre, p.correo_sugerido,
+            p.motivo_solicitud, p.usuario_m365_id, p.m365_object_id, p.licencia_actual, estObj.id, estObj.nombre,
+            p.convertir_buzon_compartido, nowIso
+          ]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    await registrarAuditoria(req.user.username, 'CREAR_SOLICITUD_LIBERACION_SALUD', ip, true, `Solicitud ${createdSol.codigo_solicitud} (${estObj.nombre}) con ${prepared.length} cuenta(s)`);
+
+    // Notificar a Dirección de Salud
+    getNotifSaludConfig()
+      .then(cfg => {
+        const dest = parseEmailList(cfg.correos_aprobadores_salud);
+        if (!cfg.notificar_nueva_solicitud || dest.length === 0) return;
+        return sendGraphMailWithAttachment({
+          toEmails: dest,
+          subject: `[CMDS Salud — Liberación de Licencia] Nueva Solicitud ${createdSol.codigo_solicitud} (${estObj.nombre})`,
+          htmlBody: `<div style="font-family:Segoe UI,Arial,sans-serif;color:#1e293b;max-width:660px;line-height:1.5;">
+            <div style="background:#b45309;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0;">
+              <h2 style="margin:0;font-size:17px;">Nueva Solicitud de Liberación de Licencia (Retención 5 Años)</h2>
+              <p style="margin:4px 0 0;font-size:12px;opacity:.9;">${createdSol.codigo_solicitud} — ${estObj.nombre}</p>
+            </div>
+            <div style="border:1px solid #e2e8f0;border-top:none;padding:18px 20px;border-radius:0 0 10px 10px;">
+              <p>Se ha ingresado una solicitud de <strong>desactivación y liberación de licencia</strong> (manteniendo la cuenta sin eliminar por 5 años):</p>
+              <ul style="background:#f8fafc;padding:12px 24px;border-radius:8px;border:1px solid #e2e8f0;font-size:13px;">
+                <li><strong>Establecimiento:</strong> ${estObj.nombre}</li>
+                <li><strong>Solicitado por:</strong> ${req.user.nombre_completo} (${req.user.username})</li>
+                <li><strong>Cuentas a liberar:</strong> ${prepared.length}</li>
+              </ul>
+              <p style="font-size:13px;">Ingrese a <strong>Solicitudes Cuentas Salud</strong> para aprobar o rechazar esta solicitud.</p>
+            </div></div>`
+        });
+      })
+      .catch(e => console.warn('[NOTIF LIBERACION ERROR]:', e.message));
+
+    res.status(201).json({
+      status: 'ok',
+      solicitud: createdSol,
+      message: `Solicitud de liberación ${createdSol.codigo_solicitud} enviada a Dirección de Salud (${prepared.length} cuenta(s)).`
+    });
+  } catch (err) {
+    console.error('[POST LIBERACION SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error creando la solicitud de liberación de licencia.' });
+  }
+});
+
+// Crear Solicitud de TRASLADO DE ESTABLECIMIENTO (Salida / Recepción / Directo TI)
+app.post('/api/solicitudes-salud/traslado', requireAuth, requirePostgresForWrite, async (req, res) => {
+  try {
+    if (!canCreateSolicitudSalud(req.user)) {
+      return res.status(403).json({ error: 'No tiene permisos para solicitar traslados de establecimiento.' });
+    }
+    const { observacion_solicitante, ejecucion_directa, items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Debe seleccionar al menos un funcionario para trasladar.' });
+    }
+
+    const esDirectoTi = Boolean(ejecucion_directa) && req.user.rol_acceso === 'ADMIN_SISTEMA';
+    const state = await getFullState();
+    const estById = new Map((state.establecimientos || []).map(e => [Number(e.id), e]));
+    const userById = new Map((state.usuarios_m365 || []).map(u => [Number(u.id), u]));
+    const cupoById = new Map((state.cupos_licencia || []).map(c => [c.id, c]));
+    const tipoById = new Map((state.tipos_licencia || []).map(t => [t.id, t]));
+    const activeAsigsByUser = new Map();
+    for (const a of state.asignaciones_licencia || []) {
+      if (a.estado !== 'ACTIVA') continue;
+      if (!activeAsigsByUser.has(a.usuario_id)) activeAsigsByUser.set(a.usuario_id, []);
+      activeAsigsByUser.get(a.usuario_id).push(a);
+    }
+
+    const dbCurrentUser = (state.usuarios_sistema || []).find(u => Number(u.id) === Number(req.user.id));
+    const userEstId = Number(dbCurrentUser?.establecimiento_id || req.user.establecimiento_id || 0);
+    const userEstObj = userEstId ? estById.get(userEstId) : null;
+
+    const prepared = [];
+    for (const it of items) {
+      const u = userById.get(Number(it.usuario_m365_id));
+      if (!u) continue;
+      const estOrigen = estById.get(Number(u.establecimiento_id));
+      const estDestino = estById.get(Number(it.establecimiento_destino_id));
+      if (!estDestino || estDestino.sector !== 'SALUD') {
+        return res.status(400).json({ error: `Debe seleccionar un establecimiento de Salud de destino válido para ${u.nombre_completo}.` });
+      }
+      if (Number(u.establecimiento_id) === Number(estDestino.id)) {
+        return res.status(400).json({ error: `${u.nombre_completo} ya pertenece a ${estDestino.nombre}.` });
+      }
+      if (req.user.rol_acceso === 'SOLICITANTE_SALUD' && userEstId) {
+        const esSalida = Number(u.establecimiento_id) === userEstId;
+        const esRecepcion = Number(estDestino.id) === userEstId;
+        if (!esSalida && !esRecepcion) {
+          return res.status(403).json({ error: 'Un Director solo puede solicitar traslados que salgan desde o lleguen hacia su propio establecimiento.' });
+        }
+      }
+      const asigs = activeAsigsByUser.get(u.id) || [];
+      const licActual = asigs
+        .map(a => {
+          const c = cupoById.get(a.cupo_licencia_id);
+          const t = c ? tipoById.get(c.tipo_licencia_id) : null;
+          return t ? t.nombre : '';
+        })
+        .filter(Boolean)
+        .join(' + ') || 'Sin licencia activa';
+
+      prepared.push({
+        usuario_m365_id: u.id,
+        m365_object_id: u.m365_object_id || '',
+        nombres: u.nombres || u.nombre_completo,
+        apellidos: u.apellidos || '',
+        nombre_completo: u.nombre_completo,
+        cargo: u.cargo || '',
+        correo_sugerido: u.email,
+        licencia_actual: licActual,
+        establecimiento_origen_id: estOrigen ? estOrigen.id : null,
+        establecimiento_origen_nombre: estOrigen ? estOrigen.nombre : 'Sin Establecimiento',
+        establecimiento_destino_id: estDestino.id,
+        establecimiento_destino_nombre: estDestino.nombre,
+        motivo_solicitud: String(it.motivo_solicitud || 'Cambio de establecimiento manteniendo cuenta y licencia').trim()
+      });
+    }
+
+    if (!prepared.length) {
+      return res.status(400).json({ error: 'No se encontraron traslados válidos.' });
+    }
+
+    const headEstId = userEstObj ? userEstObj.id : prepared[0].establecimiento_destino_id;
+    const headEstNombre = userEstObj ? userEstObj.nombre : `${prepared[0].establecimiento_origen_nombre} → ${prepared[0].establecimiento_destino_nombre}`;
+    const nowIso = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const pool = getPool();
+    const client = await pool.connect();
+    let createdSol = null;
+    try {
+      await client.query('BEGIN');
+      const cntRes = await client.query('SELECT COALESCE(MAX(id), 0)::int + 1 AS next_num FROM solicitudes_cuentas_salud');
+      const codigo = `SOL-TRAS-${year}-${String(cntRes.rows[0].next_num).padStart(4, '0')}`;
+      const estadoInicial = esDirectoTi ? 'COMPLETADA' : 'PENDIENTE_APROBACION';
+
+      const solIns = await client.query(
+        `INSERT INTO solicitudes_cuentas_salud
+         (codigo_solicitud, tipo_solicitud, establecimiento_id, establecimiento_nombre, solicitante_id, solicitante_username, solicitante_nombre, solicitante_email, estado, observacion_solicitante, aprobador_id, aprobador_nombre, fecha_aprobacion, ejecutor_ti_id, ejecutor_ti_nombre, fecha_ejecucion_ti, observacion_ti, created_at, updated_at)
+         VALUES ($1, 'TRASLADO', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $17)
+         RETURNING *`,
+        [
+          codigo, headEstId, headEstNombre, req.user.id, req.user.username, req.user.nombre_completo, req.user.email || '',
+          estadoInicial, String(observacion_solicitante || '').trim(),
+          esDirectoTi ? req.user.id : null, esDirectoTi ? req.user.nombre_completo : '', esDirectoTi ? nowIso : null,
+          esDirectoTi ? req.user.id : null, esDirectoTi ? req.user.nombre_completo : '', esDirectoTi ? nowIso : null,
+          esDirectoTi ? 'Traslado directo ejecutado por Administración TI' : '',
+          nowIso
+        ]
+      );
+      createdSol = solIns.rows[0];
+
+      for (const p of prepared) {
+        await client.query(
+          `INSERT INTO solicitudes_cuentas_items
+           (solicitud_id, nombres, apellidos, nombre_completo, cargo, departamento, correo_sugerido, licencia_solicitada, licencia_aprobada, estado_item, observacion, usuario_m365_id, m365_object_id, licencia_actual, establecimiento_origen_id, establecimiento_origen_nombre, establecimiento_destino_id, establecimiento_destino_nombre, motivo_solicitud, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'TRASLADO','',$8,$9,$10,$11,$12,$13,$14,$15,$16,$9,$17,$17)`,
+          [
+            createdSol.id, p.nombres, p.apellidos, p.nombre_completo, p.cargo, p.establecimiento_destino_nombre, p.correo_sugerido,
+            esDirectoTi ? 'TRASLADADO' : 'PENDIENTE', p.motivo_solicitud, p.usuario_m365_id, p.m365_object_id, p.licencia_actual,
+            p.establecimiento_origen_id, p.establecimiento_origen_nombre, p.establecimiento_destino_id, p.establecimiento_destino_nombre, nowIso
+          ]
+        );
+        if (esDirectoTi) {
+          await client.query(
+            `UPDATE usuarios_m365 SET establecimiento_id = $1, departamento = $2, updated_at = $3 WHERE id = $4`,
+            [p.establecimiento_destino_id, normalizeSaludTitle(p.establecimiento_destino_nombre), nowIso, p.usuario_m365_id]
+          );
+        }
+      }
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    if (esDirectoTi) invalidateStateCache();
+
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    await registrarAuditoria(
+      req.user.username,
+      esDirectoTi ? 'TRASLADO_DIRECTO_TI_SALUD' : 'CREAR_SOLICITUD_TRASLADO_SALUD',
+      ip,
+      true,
+      `Solicitud ${createdSol.codigo_solicitud} (${prepared.length} funcionario(s))`
+    );
+
+    if (!esDirectoTi) {
+      getNotifSaludConfig()
+        .then(cfg => {
+          const dest = parseEmailList(cfg.correos_aprobadores_salud);
+          if (!cfg.notificar_nueva_solicitud || dest.length === 0) return;
+          return sendGraphMailWithAttachment({
+            toEmails: dest,
+            subject: `[CMDS Salud — Traslado] Nueva Solicitud ${createdSol.codigo_solicitud} (${headEstNombre})`,
+            htmlBody: `<div style="font-family:Segoe UI,Arial,sans-serif;color:#1e293b;max-width:660px;line-height:1.5;">
+              <div style="background:#4f46e5;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0;">
+                <h2 style="margin:0;font-size:17px;">Nueva Solicitud de Traslado de Establecimiento</h2>
+                <p style="margin:4px 0 0;font-size:12px;opacity:.9;">${createdSol.codigo_solicitud} — ${headEstNombre}</p>
+              </div>
+              <div style="border:1px solid #e2e8f0;border-top:none;padding:18px 20px;border-radius:0 0 10px 10px;">
+                <p>Se ha ingresado una solicitud de <strong>traslado de funcionario(s) manteniendo su cuenta y licencia</strong>:</p>
+                <ul style="background:#f8fafc;padding:12px 24px;border-radius:8px;border:1px solid #e2e8f0;font-size:13px;">
+                  <li><strong>Solicitado por:</strong> ${req.user.nombre_completo} (${req.user.username})</li>
+                  <li><strong>Funcionarios a trasladar:</strong> ${prepared.length}</li>
+                </ul>
+                <p style="font-size:13px;">Ingrese a <strong>Solicitudes Cuentas Salud</strong> para aprobar o rechazar este traslado.</p>
+              </div></div>`
+          });
+        })
+        .catch(e => console.warn('[NOTIF TRASLADO ERROR]:', e.message));
+    }
+
+    res.status(201).json({
+      status: 'ok',
+      solicitud: createdSol,
+      message: esDirectoTi
+        ? `Traslado directo ${createdSol.codigo_solicitud} aplicado en PostgreSQL (${prepared.length} funcionario(s)). Puedes descargar el script PowerShell desde el detalle para sincronizar Department/Office en Microsoft 365.`
+        : `Solicitud de traslado ${createdSol.codigo_solicitud} enviada a Dirección de Salud (${prepared.length} funcionario(s)).`
+    });
+  } catch (err) {
+    console.error('[POST TRASLADO SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error creando la solicitud de traslado.' });
+  }
+});
+
+// Descargar Script PowerShell para TI (LIBERACION o TRASLADO)
+app.get('/api/solicitudes-salud/:id/export-ps1', requireAuth, requireSystemAdmin, async (req, res) => {
+  try {
+    const solId = Number(req.params.id);
+    const pool = getPool();
+    if (!isPgAvailable() || !pool) return res.status(503).json({ error: 'PostgreSQL no disponible.' });
+
+    const solRes = await pool.query('SELECT * FROM solicitudes_cuentas_salud WHERE id = $1', [solId]);
+    if (solRes.rowCount === 0) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+    const sol = solRes.rows[0];
+    const itRes = await pool.query('SELECT * FROM solicitudes_cuentas_items WHERE solicitud_id = $1 ORDER BY id ASC', [solId]);
+    const aprobados = itRes.rows.filter(i => ['APROBADO', 'CREADO_M365', 'LIBERADO', 'TRASLADADO'].includes(i.estado_item));
+    if (!aprobados.length) return res.status(400).json({ error: 'No hay funcionarios aprobados en esta solicitud.' });
+
+    const psEsc = (v) => String(v || '').replace(/'/g, "''");
+    let psContent = '';
+    let filename = '';
+
+    if (sol.tipo_solicitud === 'LIBERACION') {
+      filename = `Liberar_Licencias_${sol.codigo_solicitud}.ps1`;
+      const rowsBlock = aprobados
+        .map(
+          it =>
+            `  [PSCustomObject]@{ Email='${psEsc(it.correo_sugerido)}'; ObjectId='${psEsc(it.m365_object_id)}'; Nombre='${psEsc(it.nombre_completo)}'; BuzonCompartido=$${it.convertir_buzon_compartido !== false ? 'true' : 'false'} }`
+        )
+        .join('\r\n');
+
+      psContent = `<#
+  CMDS Antofagasta — Script de Liberación de Licencias (Retención 5 Años)
+  Solicitud: ${sol.codigo_solicitud} | Establecimiento: ${sol.establecimiento_nombre}
+  Ejecución en 2 fases aisladas (Exchange Online -> Microsoft Graph) sin conflicto MSAL.
+#>
+param([ValidateSet("ALL","EXCHANGE","GRAPH")][string]$Fase = "ALL")
+$ErrorActionPreference = "Stop"
+
+$cuentas = @(
+${rowsBlock}
+)
+
+if ($Fase -eq "ALL") {
+  Write-Host "=== ${sol.codigo_solicitud} — Liberación de $($cuentas.Count) cuenta(s) (Retención 5 Años) ===" -ForegroundColor Cyan
+  $conShared = @($cuentas | Where-Object { $_.BuzonCompartido })
+  if ($conShared.Count -gt 0) {
+    Write-Host "[FASE 1/2] Exchange Online: Convertir a Buzón Compartido (conserva correos 5+ años sin licencia)..." -ForegroundColor Yellow
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Fase EXCHANGE
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
+  Write-Host "[FASE 2/2] Microsoft Graph: Bloquear inicio de sesión y retirar licencias..." -ForegroundColor Cyan
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Fase GRAPH
+  exit $LASTEXITCODE
+}
+
+if ($Fase -eq "EXCHANGE") {
+  Import-Module ExchangeOnlineManagement -ErrorAction Stop
+  Connect-ExchangeOnline -ShowBanner:$false
+  foreach ($c in ($cuentas | Where-Object { $_.BuzonCompartido })) {
+    try {
+      Set-Mailbox -Identity $c.Email -Type Shared -ErrorAction Stop
+      Write-Host "  [OK SHARED] $($c.Email) convertido a Buzón Compartido." -ForegroundColor Green
+    } catch {
+      Write-Host "  [WARN SHARED] $($c.Email): $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+  }
+  Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue
+  exit 0
+}
+
+if ($Fase -eq "GRAPH") {
+  Import-Module Microsoft.Graph.Users -ErrorAction Stop
+  Import-Module Microsoft.Graph.Users.Actions -ErrorAction Stop
+  Connect-MgGraph -Scopes "User.ReadWrite.All","Organization.Read.All" -NoWelcome
+  foreach ($c in $cuentas) {
+    try {
+      $u = Get-MgUser -UserId $(if ($c.ObjectId) { $c.ObjectId } else { $c.Email }) -Property "Id,UserPrincipalName,AssignedLicenses"
+      Update-MgUser -UserId $u.Id -AccountEnabled:$false
+      $skus = @($u.AssignedLicenses | ForEach-Object { $_.SkuId.ToString() })
+      if ($skus.Count -gt 0) {
+        Set-MgUserLicense -UserId $u.Id -AddLicenses @() -RemoveLicenses $skus | Out-Null
+      }
+      Write-Host "  [OK LIBERADA] $($c.Email) | Bloqueada + $($skus.Count) licencia(s) retiradas." -ForegroundColor Green
+    } catch {
+      Write-Host "  [ERROR] $($c.Email): $($_.Exception.Message)" -ForegroundColor Red
+    }
+  }
+  Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
+  Write-Host "=== Proceso finalizado. Ahora presiona 'Marcar Liberación Completada' en la web. ===" -ForegroundColor Cyan
+}
+`;
+    } else if (sol.tipo_solicitud === 'TRASLADO') {
+      filename = `Trasladar_Establecimiento_${sol.codigo_solicitud}.ps1`;
+      const rowsBlock = aprobados
+        .map(
+          it =>
+            `  [PSCustomObject]@{ Email='${psEsc(it.correo_sugerido)}'; ObjectId='${psEsc(it.m365_object_id)}'; Destino='${psEsc(normalizeSaludTitle(it.establecimiento_destino_nombre))}' }`
+        )
+        .join('\r\n');
+
+      psContent = `<#
+  CMDS Antofagasta — Script de Traslado de Establecimiento en Microsoft 365
+  Solicitud: ${sol.codigo_solicitud} (conserva correo @cmds-salud.cl y licencia intactos)
+#>
+$ErrorActionPreference = "Stop"
+$traslados = @(
+${rowsBlock}
+)
+
+Import-Module Microsoft.Graph.Users -ErrorAction Stop
+Connect-MgGraph -Scopes "User.ReadWrite.All" -NoWelcome
+
+foreach ($t in $traslados) {
+  try {
+    $uid = if ($t.ObjectId) { $t.ObjectId } else { $t.Email }
+    Update-MgUser -UserId $uid -BodyParameter @{ Department = $t.Destino; OfficeLocation = $t.Destino }
+    Write-Host "  [OK TRASLADO] $($t.Email) -> $($t.Destino)" -ForegroundColor Green
+  } catch {
+    Write-Host "  [ERROR] $($t.Email): $($_.Exception.Message)" -ForegroundColor Red
+  }
+}
+Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
+Write-Host "=== Traslado en Microsoft 365 finalizado. Presiona 'Marcar Traslado Completado' en la web. ===" -ForegroundColor Cyan
+`;
+    } else {
+      return res.status(400).json({ error: 'El script PowerShell solo aplica a solicitudes de Liberación o Traslado.' });
+    }
+
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send('\uFEFF' + psContent);
+  } catch (err) {
+    console.error('[EXPORT PS1 SOLICITUD SALUD ERROR]:', err);
+    res.status(500).json({ error: 'Error generando el script PowerShell.' });
+  }
+});
+
 app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
   try {
     const state = await getFullState();
@@ -3376,12 +3976,17 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
         .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     }
 
-    // Filtrar según rol: SOLICITANTE_SALUD solo ve su establecimiento (o sus propias solicitudes)
+    // Filtrar según rol: SOLICITANTE_SALUD solo ve su establecimiento (incluye traslados entrantes/salientes)
     if (req.user.rol_acceso === 'SOLICITANTE_SALUD') {
+      const myEstId = Number(req.user.establecimiento_id || 0);
       solicitudes = solicitudes.filter(
         s =>
-          (req.user.establecimiento_id && Number(s.establecimiento_id) === Number(req.user.establecimiento_id)) ||
-          Number(s.solicitante_id) === Number(req.user.id)
+          (myEstId && Number(s.establecimiento_id) === myEstId) ||
+          Number(s.solicitante_id) === Number(req.user.id) ||
+          (myEstId &&
+            (s.items || []).some(
+              it => Number(it.establecimiento_origen_id) === myEstId || Number(it.establecimiento_destino_id) === myEstId
+            ))
       );
     }
 
@@ -4013,6 +4618,12 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, requirePostgresForWr
           if (!cfg.notificar_resolucion_salud) return;
           const esAprobada = accionUpper === 'APROBAR';
           const badgeColor = esAprobada ? '#059669' : '#e11d48';
+          const tipoLabel =
+            solReviewed.tipo_solicitud === 'LIBERACION'
+              ? 'Liberación de Licencias'
+              : solReviewed.tipo_solicitud === 'TRASLADO'
+              ? 'Traslado de Establecimiento'
+              : 'Creación de Cuentas';
           const estadoTexto = esAprobada ? 'APROBADA por Dirección de Salud' : 'RECHAZADA por Dirección de Salud';
           const obsTexto = String(observacion_aprobacion || '').trim();
 
@@ -4021,7 +4632,7 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, requirePostgresForWr
           if (dirEmail.length > 0) {
             await sendGraphMailWithAttachment({
               toEmails: dirEmail,
-              subject: `[CMDS Salud] Solicitud ${solReviewed.codigo_solicitud} ${esAprobada ? 'APROBADA' : 'RECHAZADA'} — ${solReviewed.establecimiento_nombre}`,
+              subject: `[CMDS Salud — ${tipoLabel}] Solicitud ${solReviewed.codigo_solicitud} ${esAprobada ? 'APROBADA' : 'RECHAZADA'} — ${solReviewed.establecimiento_nombre}`,
               htmlBody: `
                 <div style="font-family: Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 660px; line-height: 1.5;">
                   <div style="background: ${badgeColor}; color: #ffffff; padding: 16px 20px; border-radius: 10px 10px 0 0;">
@@ -4232,55 +4843,187 @@ app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAd
     const solId = Number(req.params.id);
     const { observacion_ti } = req.body;
     const nowIso = new Date().toISOString();
+    const retencion5AnosIso = new Date(Date.now() + 5 * 365 * 24 * 60 * 60 * 1000).toISOString();
     const pool = getPool();
 
-    if (isPgAvailable() && pool) {
-      const check = await pool.query('SELECT * FROM solicitudes_cuentas_salud WHERE id = $1', [solId]);
-      if (check.rowCount === 0) return res.status(404).json({ error: 'Solicitud no encontrada.' });
-      if (check.rows[0].estado !== 'APROBADA_SALUD') {
-        return res.status(400).json({ error: 'Solo las solicitudes aprobadas por Dirección de Salud pueden marcarse como completadas por TI.' });
-      }
-      await pool.query(
+    const check = await pool.query('SELECT * FROM solicitudes_cuentas_salud WHERE id = $1', [solId]);
+    if (check.rowCount === 0) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+    const sol = check.rows[0];
+    if (sol.estado !== 'APROBADA_SALUD') {
+      return res.status(400).json({ error: 'Solo las solicitudes aprobadas por Dirección de Salud pueden marcarse como completadas por TI.' });
+    }
+
+    const tipoSol = sol.tipo_solicitud || 'CREACION';
+    const itemsRes = await pool.query(
+      `SELECT * FROM solicitudes_cuentas_items WHERE solicitud_id = $1 AND estado_item = 'APROBADO' ORDER BY id ASC`,
+      [solId]
+    );
+    const aprobItems = itemsRes.rows;
+
+    const obsDefault =
+      tipoSol === 'LIBERACION'
+        ? `Liberación ejecutada en M365 y registrada en Repositorio con retención de 5 años (${aprobItems.length} cuenta(s))`
+        : tipoSol === 'TRASLADO'
+        ? `Traslado de establecimiento ejecutado (${aprobItems.length} funcionario(s))`
+        : 'Importación completada en Centro de Administración Microsoft 365';
+    const obsFinal = String(observacion_ti || obsDefault).trim();
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
         `UPDATE solicitudes_cuentas_salud
          SET estado = 'COMPLETADA', ejecutor_ti_id = $1, ejecutor_ti_nombre = $2, fecha_ejecucion_ti = $3, observacion_ti = $4, updated_at = $3
          WHERE id = $5`,
-        [req.user.id, req.user.nombre_completo, nowIso, String(observacion_ti || 'Importación completada en Centro de Administración Microsoft 365').trim(), solId]
+        [req.user.id, req.user.nombre_completo, nowIso, obsFinal, solId]
       );
-      await pool.query(
-        `UPDATE solicitudes_cuentas_items
-         SET estado_item = 'CREADO_M365', updated_at = $1
-         WHERE solicitud_id = $2 AND estado_item = 'APROBADO'`,
-        [nowIso, solId]
-      );
-    } else {
-      const store = readLocalStore();
-      const sol = (store.solicitudes_cuentas_salud || []).find(s => s.id === solId);
-      if (!sol) return res.status(404).json({ error: 'Solicitud no encontrada.' });
-      sol.estado = 'COMPLETADA';
-      sol.ejecutor_ti_id = req.user.id;
-      sol.ejecutor_ti_nombre = req.user.nombre_completo;
-      sol.fecha_ejecucion_ti = nowIso;
-      sol.observacion_ti = String(observacion_ti || '').trim();
-      sol.updated_at = nowIso;
-      for (const it of (store.solicitudes_cuentas_items || []).filter(i => i.solicitud_id === solId && i.estado_item === 'APROBADO')) {
-        it.estado_item = 'CREADO_M365';
-        it.updated_at = nowIso;
+
+      if (tipoSol === 'LIBERACION') {
+        await client.query(
+          `UPDATE solicitudes_cuentas_items SET estado_item = 'LIBERADO', updated_at = $1 WHERE solicitud_id = $2 AND estado_item = 'APROBADO'`,
+          [nowIso, solId]
+        );
+        for (const it of aprobItems) {
+          // 1. Guardar trazabilidad en Repositorio de Cuentas Liberadas (Retención 5 años)
+          await client.query(
+            `INSERT INTO repositorio_cuentas_liberadas
+             (solicitud_id, codigo_solicitud, usuario_m365_id, m365_object_id, nombre_completo, email, cargo, establecimiento_id, establecimiento_nombre, licencia_liberada, motivo_liberacion, convertido_buzon_compartido, solicitante_nombre, aprobador_nombre, ejecutor_ti_nombre, fecha_liberacion, fecha_retencion_hasta, observacion_ti, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$16)`,
+            [
+              sol.id,
+              sol.codigo_solicitud,
+              it.usuario_m365_id || null,
+              it.m365_object_id || '',
+              it.nombre_completo,
+              it.correo_sugerido,
+              it.cargo || '',
+              it.establecimiento_origen_id || sol.establecimiento_id || null,
+              it.establecimiento_origen_nombre || sol.establecimiento_nombre || '',
+              it.licencia_actual || '',
+              it.motivo_solicitud || it.observacion || '',
+              it.convertir_buzon_compartido !== false,
+              sol.solicitante_nombre || '',
+              sol.aprobador_nombre || '',
+              req.user.nombre_completo || '',
+              nowIso,
+              retencion5AnosIso,
+              obsFinal
+            ]
+          );
+          // 2. Actualizar estado en usuarios_m365 y cerrar asignaciones activas en PostgreSQL
+          if (it.usuario_m365_id) {
+            await client.query(
+              `UPDATE usuarios_m365 SET cuenta_bloqueada = TRUE, estado_cuenta = 'BAJA', updated_at = $1 WHERE id = $2`,
+              [nowIso, it.usuario_m365_id]
+            );
+            await client.query(
+              `UPDATE asignaciones_licencia SET estado = 'BAJA', fecha_baja = $1, motivo_baja = $2 WHERE usuario_id = $3 AND estado = 'ACTIVA'`,
+              [nowIso, `Liberación aprobada (${sol.codigo_solicitud}): ${it.motivo_solicitud || ''}`, it.usuario_m365_id]
+            );
+            await client.query(
+              `INSERT INTO movimientos_licencia
+               (tipo_movimiento, usuario_id, usuario_email, usuario_nombre, dominio_nombre, licencia_nombre, establecimiento_nombre, motivo, ticket_referencia, ejecutado_por, fecha_movimiento)
+               VALUES ('BAJA', $1, $2, $3, 'cmds-salud.cl', $4, $5, $6, $7, $8, $9)`,
+              [
+                it.usuario_m365_id,
+                it.correo_sugerido,
+                it.nombre_completo,
+                it.licencia_actual || 'Licencia Salud',
+                it.establecimiento_origen_nombre || sol.establecimiento_nombre || '',
+                `Liberación con retención 5 años — ${it.motivo_solicitud || ''}`,
+                sol.codigo_solicitud,
+                req.user.username,
+                nowIso
+              ]
+            );
+          }
+        }
+      } else if (tipoSol === 'TRASLADO') {
+        await client.query(
+          `UPDATE solicitudes_cuentas_items SET estado_item = 'TRASLADADO', updated_at = $1 WHERE solicitud_id = $2 AND estado_item = 'APROBADO'`,
+          [nowIso, solId]
+        );
+        for (const it of aprobItems) {
+          if (it.usuario_m365_id && it.establecimiento_destino_id) {
+            await client.query(
+              `UPDATE usuarios_m365 SET establecimiento_id = $1, departamento = $2, updated_at = $3 WHERE id = $4`,
+              [it.establecimiento_destino_id, normalizeSaludTitle(it.establecimiento_destino_nombre), nowIso, it.usuario_m365_id]
+            );
+          }
+        }
+      } else {
+        await client.query(
+          `UPDATE solicitudes_cuentas_items SET estado_item = 'CREADO_M365', updated_at = $1 WHERE solicitud_id = $2 AND estado_item = 'APROBADO'`,
+          [nowIso, solId]
+        );
       }
-      writeLocalStore(store);
+
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
     }
+
+    invalidateStateCache();
 
     const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
     await registrarAuditoria(
       req.user.username,
-      'COMPLETAR_SOLICITUD_SALUD_TI',
+      `COMPLETAR_SOLICITUD_${tipoSol}_TI`,
       ip,
       true,
-      `Solicitud #${solId} completada por TI (CSV importado en M365)`
+      `Solicitud ${sol.codigo_solicitud} (${tipoSol}) completada por TI (${aprobItems.length} cuenta(s))`
     );
+
+    // Notificar por correo al Director + CC fija en Liberaciones y Traslados completados
+    if (tipoSol === 'LIBERACION' || tipoSol === 'TRASLADO') {
+      getNotifSaludConfig()
+        .then(cfg => {
+          const toDir = parseEmailList(sol.solicitante_email || sol.solicitante_username);
+          const ccList = parseEmailList(cfg.correos_cc_credenciales);
+          if (toDir.length === 0) return;
+          const titulo = tipoSol === 'LIBERACION' ? 'Liberación de Licencias Completada (Retención 5 Años)' : 'Traslado de Establecimiento Completado';
+          const listaHtml = aprobItems
+            .map(it =>
+              tipoSol === 'LIBERACION'
+                ? `<li><strong>${it.nombre_completo}</strong> (${it.correo_sugerido}) — Licencia liberada: ${it.licencia_actual || 'N/A'}</li>`
+                : `<li><strong>${it.nombre_completo}</strong> (${it.correo_sugerido}) — ${it.establecimiento_origen_nombre} &rarr; <strong>${it.establecimiento_destino_nombre}</strong> (conserva su licencia)</li>`
+            )
+            .join('');
+          return sendGraphMailWithAttachment({
+            toEmails: toDir,
+            ccEmails: ccList,
+            subject: `[CMDS Informática] ${titulo} — ${sol.codigo_solicitud}`,
+            htmlBody: `<div style="font-family:Segoe UI,Arial,sans-serif;color:#1e293b;max-width:680px;line-height:1.5;">
+              <div style="background:#059669;color:#fff;padding:16px 20px;border-radius:10px 10px 0 0;">
+                <h2 style="margin:0;font-size:17px;">${titulo}</h2>
+                <p style="margin:4px 0 0;font-size:12px;opacity:.95;">${sol.codigo_solicitud} — ${sol.establecimiento_nombre}</p>
+              </div>
+              <div style="border:1px solid #e2e8f0;border-top:none;padding:18px 20px;border-radius:0 0 10px 10px;">
+                <p>Estimado/a Director/a${sol.solicitante_nombre ? ` <strong>${sol.solicitante_nombre}</strong>` : ''}:</p>
+                <p>Informamos que el Departamento de Informática ha completado su solicitud <strong>${sol.codigo_solicitud}</strong>:</p>
+                <ul style="background:#f8fafc;padding:12px 24px;border-radius:8px;border:1px solid #e2e8f0;font-size:13px;">${listaHtml}</ul>
+                ${
+                  tipoSol === 'LIBERACION'
+                    ? '<p style="font-size:12px;color:#475569;">Las cuentas quedaron registradas en el <strong>Repositorio de Cuentas Liberadas</strong> con retención obligatoria de 5 años sin eliminación.</p>'
+                    : '<p style="font-size:12px;color:#475569;">Los funcionarios conservan exactamente su mismo correo <code>@cmds-salud.cl</code> y su licencia asignada en el nuevo establecimiento.</p>'
+                }
+              </div></div>`
+          });
+        })
+        .catch(e => console.warn('[NOTIF COMPLETADA LIB/TRAS ERROR]:', e.message));
+    }
 
     res.json({
       status: 'ok',
-      message: 'Solicitud marcada como COMPLETADA. Las nuevas cuentas aparecerán automáticamente en la próxima sincronización con Microsoft 365.'
+      message:
+        tipoSol === 'LIBERACION'
+          ? `Solicitud ${sol.codigo_solicitud} completada: ${aprobItems.length} cuenta(s) registradas en el Repositorio de Cuentas Liberadas (retención 5 años) y Director notificado.`
+          : tipoSol === 'TRASLADO'
+          ? `Traslado ${sol.codigo_solicitud} completado: ${aprobItems.length} funcionario(s) actualizados al nuevo establecimiento en PostgreSQL y Director notificado.`
+          : 'Solicitud marcada como COMPLETADA. Las nuevas cuentas aparecerán automáticamente en la próxima sincronización con Microsoft 365.'
     });
   } catch (err) {
     console.error('[COMPLETAR SOLICITUD SALUD TI ERROR]:', err);
