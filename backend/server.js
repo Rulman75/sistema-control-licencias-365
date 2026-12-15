@@ -3331,9 +3331,8 @@ app.get('/api/solicitudes-salud/plantilla-excel', requireAuth, (req, res) => {
     ];
     const instrucciones = [
       { Instrucciones_Importantes: '1. INGRESE LOS DOS NOMBRES Y LOS DOS APELLIDOS COMPLETOS DE CADA FUNCIONARIO.' },
-      { Instrucciones_Importantes: '2. Este formulario es EXCLUSIVO para cuentas personales de funcionarios (NO se admiten correos de programas).' },
-      { Instrucciones_Importantes: '3. Complete únicamente las columnas: Nombres, Apellidos, Cargo y Observacion en la hoja SOLICITUD_CUENTAS_SALUD.' },
-      { Instrucciones_Importantes: '4. El correo @cmds-salud.cl y el tipo de licencia serán asignados automáticamente por el sistema y TI.' }
+      { Instrucciones_Importantes: '2. Complete únicamente las columnas: Nombres, Apellidos, Cargo y Observacion en la hoja SOLICITUD_CUENTAS_SALUD.' },
+      { Instrucciones_Importantes: '3. El correo @cmds-salud.cl y el tipo de licencia serán asignados automáticamente por el sistema y TI.' }
     ];
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(ejemplo);

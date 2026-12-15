@@ -1045,13 +1045,13 @@ export default function SolicitudesSalud() {
             </div>
           </div>
 
-          {/* Aviso Obligatorio: Dos nombres y dos apellidos + Solo cuentas personales */}
+          {/* Aviso Obligatorio: Dos nombres y dos apellidos */}
           <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <div>
               <strong>Importante antes de ingresar la solicitud:</strong> Debe ingresar los{' '}
               <strong>dos nombres y los dos apellidos completos</strong> de cada funcionario (ej: <em>JUAN CARLOS</em> /{' '}
-              <em>PEREZ SOTO</em>). Este módulo es exclusivo para <strong>cuentas personales</strong> — no se admiten correos de programas.
+              <em>PEREZ SOTO</em>).
             </div>
           </div>
 
