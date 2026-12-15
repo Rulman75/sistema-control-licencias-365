@@ -3070,7 +3070,17 @@ app.get('/api/solicitudes-salud/notificaciones-config', requireAuth, async (req,
   }
 });
 
-app.put('/api/solicitudes-salud/notificaciones-config', requireAuth, requireSystemAdmin, async (req, res) => {
+function requirePostgresForWrite(req, res, next) {
+  if (!isPgAvailable() || !getPool()) {
+    return res.status(503).json({
+      error:
+        'La base de datos central PostgreSQL no está conectada en este momento (modo Local Sync). Por seguridad no se permite guardar cambios hasta que se restablezca la conexión.'
+    });
+  }
+  return next();
+}
+
+app.put('/api/solicitudes-salud/notificaciones-config', requireAuth, requireSystemAdmin, requirePostgresForWrite, async (req, res) => {
   try {
     const {
       correos_aprobadores_salud = '',
@@ -3278,7 +3288,7 @@ app.get('/api/solicitudes-salud/establecimiento-usuarios/export-excel', requireA
   }
 });
 
-app.put('/api/solicitudes-salud/establecimiento-usuarios/:userId/cargo', requireAuth, async (req, res) => {
+app.put('/api/solicitudes-salud/establecimiento-usuarios/:userId/cargo', requireAuth, requirePostgresForWrite, async (req, res) => {
   try {
     const userId = Number(req.params.userId);
     const cargoNuevo = normalizeSaludTitle(req.body.cargo || '');
@@ -3514,6 +3524,7 @@ app.get('/api/solicitudes-salud', requireAuth, async (req, res) => {
       resumen_establecimiento: resumenEstablecimiento,
       disponibilidad_salud: disponibilidadSalud,
       cc_credenciales_default: notifCfg.correos_cc_credenciales || '',
+      db_connected: isPgAvailable(),
       permisos: {
         puede_crear: canCreateSolicitudSalud(req.user),
         puede_aprobar: canApproveSolicitudSalud(req.user),
@@ -3671,7 +3682,7 @@ app.post('/api/solicitudes-salud/parse-excel', requireAuth, upload.single('archi
   }
 });
 
-app.post('/api/solicitudes-salud', requireAuth, async (req, res) => {
+app.post('/api/solicitudes-salud', requireAuth, requirePostgresForWrite, async (req, res) => {
   try {
     if (!canCreateSolicitudSalud(req.user)) {
       return res.status(403).json({ error: 'No tiene permisos para crear solicitudes de cuentas de Salud.' });
@@ -3883,7 +3894,7 @@ app.post('/api/solicitudes-salud', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => {
+app.post('/api/solicitudes-salud/:id/revisar', requireAuth, requirePostgresForWrite, async (req, res) => {
   try {
     if (!canApproveSolicitudSalud(req.user)) {
       return res.status(403).json({ error: 'Solo Dirección de Salud o Administración TI puede aprobar o rechazar solicitudes.' });
@@ -4082,7 +4093,7 @@ app.post('/api/solicitudes-salud/:id/revisar', requireAuth, async (req, res) => 
   }
 });
 
-app.put('/api/solicitudes-salud/:id/licencias-ti', requireAuth, requireSystemAdmin, async (req, res) => {
+app.put('/api/solicitudes-salud/:id/licencias-ti', requireAuth, requireSystemAdmin, requirePostgresForWrite, async (req, res) => {
   try {
     const solId = Number(req.params.id);
     const { items } = req.body;
@@ -4216,7 +4227,7 @@ app.get('/api/solicitudes-salud/:id/export-m365-csv', requireAuth, requireSystem
   }
 });
 
-app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAdmin, async (req, res) => {
+app.post('/api/solicitudes-salud/:id/completar-ti', requireAuth, requireSystemAdmin, requirePostgresForWrite, async (req, res) => {
   try {
     const solId = Number(req.params.id);
     const { observacion_ti } = req.body;

@@ -100,6 +100,7 @@ export default function SolicitudesSalud() {
   const [establecimientoAsignado, setEstablecimientoAsignado] = useState<any | null>(null);
   const [resumenEstablecimiento, setResumenEstablecimiento] = useState<any | null>(null);
   const [disponibilidadSalud, setDisponibilidadSalud] = useState<any | null>(null);
+  const [dbConnected, setDbConnected] = useState<boolean>(true);
   const [permisos, setPermisos] = useState({
     puede_crear: false,
     puede_aprobar: false,
@@ -182,6 +183,9 @@ export default function SolicitudesSalud() {
       if (res.data.disponibilidad_salud) setDisponibilidadSalud(res.data.disponibilidad_salud);
       if (typeof res.data.cc_credenciales_default === 'string') {
         setCcCredencialesDefault(res.data.cc_credenciales_default);
+      }
+      if (typeof res.data.db_connected === 'boolean') {
+        setDbConnected(res.data.db_connected);
       }
       if (res.data.permisos) setPermisos(res.data.permisos);
     } catch (err: any) {
@@ -689,6 +693,20 @@ export default function SolicitudesSalud() {
           )}
         </div>
       </div>
+
+      {!dbConnected && (
+        <div className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-400 text-rose-900 text-xs font-bold flex items-start gap-2.5 shadow-sm">
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="text-sm font-extrabold">
+              Base de datos central PostgreSQL desconectada (modo solo lectura temporal)
+            </div>
+            <p className="font-medium mt-0.5">
+              Por seguridad, el ingreso de nuevas solicitudes, aprobaciones y cambios de cargo está bloqueado temporalmente hasta que se restablezca la conexión con PostgreSQL (el sistema reintenta reconectar automáticamente cada 30 segundos).
+            </p>
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -1349,7 +1367,7 @@ export default function SolicitudesSalud() {
               </span>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !dbConnected}
                 className="px-5 py-2.5 rounded-xl bg-[#016098] hover:bg-[#024a8d] text-white text-xs font-extrabold inline-flex items-center gap-2 shadow cursor-pointer disabled:opacity-60"
               >
                 <Send className="w-4 h-4" />
