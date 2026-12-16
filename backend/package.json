@@ -1,6 +1,6 @@
 {
   "name": "licencias-365-cmds-backend",
-  "version": "1.0.0",
+  "version": "1.5.0",
   "description": "Backend API para Sistema de Control de Licencias Microsoft 365 CMDS",
   "main": "server.js",
   "scripts": {
